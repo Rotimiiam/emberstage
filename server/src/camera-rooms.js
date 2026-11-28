@@ -11,21 +11,28 @@ class CameraError extends Error {
   constructor(marker, status = 400) { super(marker); this.status = status; }
 }
 const fail = (marker, status) => { throw new CameraError(marker, status); };
-// Guest media has no STUN/TURN path. Numeric host addresses are subsequently
-// checked against the receiver's OS-selected on-link prefix by Desk.
+// Guest media has no STUN/TURN path. Desk resolves browser UUID host names only
+// on its selected interface and validates every numeric result against that link.
 function guestCandidate(text) {
   if (typeof text !== 'string' || text.length > 2048 || !/^[\x21-\x7e]+(?: [\x21-\x7e]+)*$/.test(text)) fail('CAMERA_CANDIDATE_INVALID');
   const p = text.split(' ');
+  const protocol = p[2]?.toLowerCase();
   const decimal = (s, max, allowZero = false) => /^\d+$/.test(s) && Number.isSafeInteger(Number(s)) && (allowZero || Number(s) > 0) && Number(s) <= max;
+  const mdns = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.local$/;
   if (p.length < 8 || (p.length - 8) % 2 || !/^candidate:[a-zA-Z0-9+/]{1,32}$/.test(p[0]) ||
-      p[1] !== '1' || p[2].toLowerCase() !== 'udp' || !decimal(p[3], 0xffffffff) ||
-      !net.isIP(p[4]) || p[4].includes('%') || !decimal(p[5], 65535) || p[6] !== 'typ' || p[7] !== 'host') fail('CAMERA_CANDIDATE_INVALID');
+      p[1] !== '1' || !['udp', 'tcp'].includes(protocol) || !decimal(p[3], 0xffffffff) ||
+      (!net.isIP(p[4]) && !mdns.test(p[4])) || p[4].includes('%') || !decimal(p[5], 65535) || p[6] !== 'typ' || p[7] !== 'host') fail('CAMERA_CANDIDATE_INVALID');
   const seen = new Set();
   for (let i = 8; i < p.length; i += 2) {
-    if (seen.has(p[i]) || !['generation', 'network-id', 'network-cost', 'ufrag'].includes(p[i]) ||
+    if (seen.has(p[i])) fail('CAMERA_CANDIDATE_INVALID');
+    if (p[i] === 'tcptype') {
+      if (protocol !== 'tcp' || !['active', 'passive', 'so'].includes(p[i + 1])) fail('CAMERA_CANDIDATE_INVALID');
+    } else if (!['generation', 'network-id', 'network-cost', 'ufrag'].includes(p[i]) ||
         (p[i] === 'ufrag' ? !/^[a-zA-Z0-9+/]{4,256}$/.test(p[i + 1]) : !decimal(p[i + 1], 0xffffffff, p[i] === 'generation'))) fail('CAMERA_CANDIDATE_INVALID');
     seen.add(p[i]);
   }
+  if (protocol === 'tcp' && !seen.has('tcptype')) fail('CAMERA_CANDIDATE_INVALID');
+  return protocol;
 }
 const equal = (value, expected) => typeof value === 'string' && value.length <= 256 && crypto.timingSafeEqual(digest(value), expected);
 
@@ -76,7 +83,7 @@ export class CameraRooms {
     this.guestLimit(req);
     const id = token(), operator = token(), publisher = token(), deadline = this.now() + TTL;
     this.rooms.set(id, { id, guest: true, operatorHash: digest(operator), capabilityHash: digest(publisher), deadline,
-      phase: 'waiting', claim: null, offer: null, answer: null, embeddedCandidates: { device: 0, publisher: 0 }, candidates: { device: [], publisher: [] } });
+      phase: 'waiting', claim: null, offer: null, answer: null, embeddedCandidates: { device: 0, publisher: 0 }, ignoredCandidates: { device: 0, publisher: 0 }, candidates: { device: [], publisher: [] } });
     return { room: { id, join_url: `${GUEST_ORIGIN}/camera/join/${id}#capability=${publisher}`,
       expires_at: new Date(deadline).toISOString(), operator_capability: operator } };
   }
@@ -87,7 +94,7 @@ export class CameraRooms {
     if ([...this.rooms.values()].some(r => r.deviceId === device.id && r.phase !== 'revoked')) fail('CAMERA_ROOM_EXISTS', 409);
     const id = token(), capability = token(), deadline = this.now() + TTL;
     this.rooms.set(id, { id, deviceId: device.id, workspaceId: device.workspace_id, capabilityHash: digest(capability), deadline,
-      phase: 'waiting', claim: null, offer: null, answer: null, embeddedCandidates: { device: 0, publisher: 0 }, candidates: { device: [], publisher: [] } });
+      phase: 'waiting', claim: null, offer: null, answer: null, embeddedCandidates: { device: 0, publisher: 0 }, ignoredCandidates: { device: 0, publisher: 0 }, candidates: { device: [], publisher: [] } });
     return { room: { id, join_url: `${origin}/camera/join/${id}#capability=${capability}`, expires_at: new Date(deadline).toISOString(), capability } };
   }
   get(id) { this.sweep(); const room = this.rooms.get(id); if (!room || (room.guest && room.phase === 'revoked')) fail('CAMERA_ROOM_UNAVAILABLE', 404); return room; }
@@ -131,29 +138,34 @@ export class CameraRooms {
       const fingerprints = [...body.sdp.matchAll(/^a=fingerprint:([^\r\n]+)\r?$/gm)].map(m => m[1]);
       if (!fingerprints.length || fingerprints.some(f => !/^sha-256 (?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(f))) fail('CAMERA_SDP_FINGERPRINT_INVALID');
       if (kind === 'offer' && fingerprints.some(f => f !== `sha-256 ${room.claim.fingerprint}`)) fail('CAMERA_APPROVAL_MISMATCH', 409);
+      let acceptedSdp = body.sdp;
       if (room.guest) {
         // Split on CR as well as LF: no alternate line ending may conceal ICE.
         if (body.sdp.includes('\0') || /\r(?!\n)/.test(body.sdp)) fail('CAMERA_SDP_INVALID');
-        for (const line of body.sdp.split(/\r?\n/)) {
+        acceptedSdp = body.sdp.split('\n').filter(raw => {
+          const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
           if (/^\s*a\s*=\s*candidate:/i.test(line)) {
             if (!line.startsWith('a=candidate:')) fail('CAMERA_CANDIDATE_INVALID');
-            guestCandidate(line.slice(2));
+            // TCP is unusable by this receiver, not permission to relay media.
+            // Keep valid UDP lines byte-for-byte, including mDNS names.
+            return guestCandidate(line.slice(2)) === 'udp';
           }
-        }
+          return true;
+        }).join('\n');
       }
       const embedded = [...body.sdp.matchAll(/^a=candidate:/gm)].length;
-      if (embedded + room.candidates[side].length > 64) fail('CAMERA_CANDIDATE_LIMIT', 429);
+      if (embedded + room.candidates[side].length + room.ignoredCandidates[side] > 64) fail('CAMERA_CANDIDATE_LIMIT', 429);
       room.embeddedCandidates[side] = embedded;
-      room[kind] = body.sdp; room.phase = kind === 'offer' ? 'offered' : 'answered';
+      room[kind] = acceptedSdp; room.phase = kind === 'offer' ? 'offered' : 'answered';
     } else {
       const c = body.candidate;
       if (!room.offer) fail('CAMERA_SIGNAL_ORDER', 409);
       if (!c || typeof c !== 'object' || typeof c.candidate !== 'string' || Buffer.byteLength(c.candidate) > 2048 ||
           !(c.sdpMid === null || (typeof c.sdpMid === 'string' && c.sdpMid.length <= 64)) ||
           !(c.sdpMLineIndex === null || (Number.isInteger(c.sdpMLineIndex) && c.sdpMLineIndex >= 0 && c.sdpMLineIndex <= 32))) fail('CAMERA_CANDIDATE_INVALID');
-      if (room.candidates[side].length + room.embeddedCandidates[side] >= 64) fail('CAMERA_CANDIDATE_LIMIT', 429);
-      if (room.guest) guestCandidate(c.candidate);
-      room.candidates[side].push({ candidate: c.candidate, sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex });
+      if (room.candidates[side].length + room.embeddedCandidates[side] + room.ignoredCandidates[side] >= 64) fail('CAMERA_CANDIDATE_LIMIT', 429);
+      if (room.guest && guestCandidate(c.candidate) === 'tcp') room.ignoredCandidates[side]++;
+      else room.candidates[side].push({ candidate: c.candidate, sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex });
     }
     return { ok: true };
   }

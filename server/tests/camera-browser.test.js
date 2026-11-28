@@ -12,7 +12,7 @@ const sdp = `v=0\r\na=fingerprint:sha-256 ${fingerprint}\r\nm=video 9 UDP/TLS/RT
 const candidate = { candidate: 'candidate:1 1 udp 2130706431 192.0.2.8 9000 typ host', sdpMid: '0', sdpMLineIndex: 0 };
 process.env.CAMERA_ROOMS_ENABLED = 'true';
 
-async function fixture({ permissionDenied = false, ice = candidate, candidateCount = 1 } = {}) {
+async function fixture({ permissionDenied = false, ice = candidate, candidateCount = 1, sdpCandidates = [] } = {}) {
   let clock = 0;
   const store = new CameraRooms({ now: () => clock }), routes = [], requests = [];
   installCameraRoutes({ store, config: {},
@@ -54,7 +54,7 @@ async function fixture({ permissionDenied = false, ice = candidate, candidateCou
     constructor(config) { this.config = config; this.events = {}; this.remoteDescription = null; this.connectionState = 'new'; this.received = []; peers.push(this); }
     addEventListener(name, fn) { this.events[name] = fn; }
     addTransceiver(_, options) { this.transceiver = options; return { setCodecPreferences: codecs => { this.codecs = codecs; } }; }
-    async createOffer() { offerCreates++; return { type: 'offer', sdp }; }
+    async createOffer() { offerCreates++; return { type: 'offer', sdp: sdp + sdpCandidates.map(c => `a=${c.candidate}\r\n`).join('') }; }
     async setLocalDescription(value) {
       this.localDescription = value;
       if (ice) for (let i = 0; i < candidateCount; i++) this.events.icecandidate({ candidate: { toJSON: () => ice } });
@@ -229,11 +229,35 @@ test('network failures stop without retries or raw diagnostic text', async () =>
   assert.ok(!f.elements['status-detail'].textContent.includes('private')); assert.deepEqual(f.logs, []);
 });
 
-test('numeric LAN ICE policy is unchanged: mDNS candidate rejection is terminal', async () => {
+test('canonical browser mDNS offer and trickle survive approval without widening publisher authority', async () => {
+  const mdns = { ...candidate, candidate: candidate.candidate.replace('192.0.2.8', '123e4567-e89b-42d3-a456-426614174000.local') };
+  const f = await fixture({ ice: mdns, sdpCandidates: [mdns] });
+  await f.browser(); await f.operator('approve', (await f.operator('status')).data); await f.tick();
+  assert.equal(f.stops, 0); assert.equal(f.timers.size, 1);
+  assert.equal(f.requests.filter(r => r.action === 'offer').length, 1);
+  assert.equal(f.requests.find(r => r.action === 'offer').status, 202);
+  assert.equal(f.requests.find(r => r.action === 'candidate').status, 202);
+  assert.equal(f.store.get(f.room.id).offer, sdp + `a=${mdns.candidate}\r\n`);
+  assert.deepEqual(f.store.get(f.room.id).candidates.publisher, [mdns]);
+  assert.ok(!f.requests.some(r => r.action === 'status')); assert.deepEqual(f.logs, []);
+});
+
+test('a browser TCP candidate does not terminate an approved UDP offer', async () => {
+  const tcp = { ...candidate, candidate: candidate.candidate.replace('udp', 'tcp') + ' tcptype passive' };
+  const f = await fixture({ ice: tcp, sdpCandidates: [candidate, tcp] });
+  await f.browser(); await f.operator('approve', (await f.operator('status')).data); await f.tick();
+  assert.equal(f.stops, 0); assert.equal(f.requests.find(r => r.action === 'offer').status, 202);
+  assert.equal(f.requests.find(r => r.action === 'candidate').status, 202);
+  assert.equal(f.store.get(f.room.id).offer, sdp + `a=${candidate.candidate}\r\n`);
+  assert.deepEqual(f.store.get(f.room.id).candidates.publisher, []);
+  assert.equal(f.store.get(f.room.id).ignoredCandidates.publisher, 1); assert.deepEqual(f.logs, []);
+});
+
+test('arbitrary local names remain forbidden and candidate rejection is terminal', async () => {
   const f = await fixture({ ice: { ...candidate, candidate: candidate.candidate.replace('192.0.2.8', 'phone.local') } });
   await f.browser(); await f.operator('approve', (await f.operator('status')).data); await f.tick();
   assert.equal(f.requests.at(-1).status, 400); assert.equal(f.stops, 1);
-  assert.match(f.elements['status-detail'].textContent, /numeric LAN ICE candidate/);
+  assert.match(f.elements['status-detail'].textContent, /supported local connection/);
   assert.equal(f.store.get(f.room.id).candidates.publisher.length, 0);
 });
 

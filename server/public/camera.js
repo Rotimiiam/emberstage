@@ -16,7 +16,7 @@
     CAMERA_ROOM_UNAVAILABLE: 'Room ended or expired. Ask the desk for a new room.',
     CAMERA_UNAUTHORIZED: 'Camera link or claim rejected. Ask the desk for a new room.',
     CAMERA_CLAIM_CONFLICT: 'This room is already claimed. Ask the desk for a new room.',
-    CAMERA_CANDIDATE_INVALID: 'Direct connection requires a supported numeric LAN ICE candidate. Ask the desk for a new room.',
+    CAMERA_CANDIDATE_INVALID: 'Could not establish a supported local connection. Ask the desk for a new room.',
     CAMERA_CANDIDATE_LIMIT: 'Candidate limit reached. Ask the desk for a new room.',
     CAMERA_FINGERPRINT_INVALID: 'Camera identity could not be established. Ask the desk for a new room.',
     CAMERA_APPROVAL_MISMATCH: 'Camera approval did not match. Ask the desk for a new room.',

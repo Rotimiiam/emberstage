@@ -359,9 +359,9 @@ test('guest roles bind approval, code/status, offer/answer and candidate exchang
   assert.equal((await send(`${base}/status`, { headers: { ...op, origin: 'https://account.example' } })).status, 403);
 });
 
-test('guest ICE accepts only numeric UDP host candidates in trickle and embedded SDP', async () => {
+test('guest ICE admits canonical UDP host names and drops TCP without bypassing candidate bounds', async () => {
   const ready = async () => {
-    const { send, create } = guestHarness();
+    const { send, create, store } = guestHarness();
     const room = (await create()).data.room;
     const base = `/api/camera/rooms/${room.id}`;
     const publisher = { authorization: `Bearer ${publisherCapability(room)}` };
@@ -369,19 +369,35 @@ test('guest ICE accepts only numeric UDP host candidates in trickle and embedded
     const pub = { ...publisher, 'x-camera-claim': claim.claim_id };
     const op = { authorization: `Bearer ${room.operator_capability}` };
     await send(`${base}/approve`, { method: 'POST', body: claim, headers: op });
-    return { send, room, base, pub };
+    return { send, room, base, pub, store };
   };
   const live = await ready();
   await live.send(`${live.base}/offer`, { method: 'POST', body: { sdp: sdp(fingerprint) }, headers: live.pub });
   const host = { candidate: 'candidate:1 1 udp 2130706431 192.0.2.8 9000 typ host generation 0 network-id 1 network-cost 999', sdpMid: '0', sdpMLineIndex: 0 };
   assert.equal((await live.send(`${live.base}/candidate`, { method: 'POST', body: { candidate: host }, headers: live.pub })).status, 202);
+  const hostname = '123e4567-e89b-42d3-a456-426614174000.local';
+  const mdns = { ...host, candidate: host.candidate.replace('192.0.2.8', hostname) };
+  assert.equal((await live.send(`${live.base}/candidate`, { method: 'POST', body: { candidate: mdns }, headers: live.pub })).status, 202);
+  assert.deepEqual(live.store.get(live.room.id).candidates.publisher, [host, mdns]);
+  const tcp = { ...host, candidate: 'candidate:1 1 tcp 123 192.0.2.8 9 typ host tcptype active generation 0' };
+  assert.equal((await live.send(`${live.base}/candidate`, { method: 'POST', body: { candidate: tcp }, headers: live.pub })).status, 202);
+  assert.deepEqual(live.store.get(live.room.id).candidates.publisher, [host, mdns]);
+  assert.equal(live.store.get(live.room.id).ignoredCandidates.publisher, 1);
   for (const candidate of [
     'candidate:1 1 udp 123 192.0.2.8 9000 typ srflx raddr 198.51.100.1 rport 8999',
     'candidate:1 1 udp 123 192.0.2.8 9000 typ prflx',
     'candidate:1 1 udp 123 192.0.2.8 9000 typ relay raddr 198.51.100.1 rport 8999',
     'candidate:1 1 udp 123 192.0.2.8 9000 typ host raddr 198.51.100.1 rport 8999',
-    'candidate:1 1 tcp 123 192.0.2.8 9000 typ host tcptype active',
+    'candidate:1 1 tcp 123 192.0.2.8 9000 typ host',
+    'candidate:1 1 tcp 123 192.0.2.8 9000 typ host tcptype other',
+    'candidate:1 1 tcp 123 192.0.2.8 9000 typ host tcptype active raddr 198.51.100.1 rport 8999',
+    'candidate:1 1 udp 123 192.0.2.8 9000 typ host tcptype active',
     'candidate:1 1 udp 123 phone.local 9000 typ host',
+    ...[hostname.toUpperCase(), `${hostname}.`, `extra.${hostname}`, `${hostname}%1`, hostname.replace('000.local', '00.local')]
+      .map(name => `candidate:1 1 udp 123 ${name} 9000 typ host`),
+    `candidate:1 1 udp 123 ${hostname} 9000 typ srflx`,
+    `candidate:1 1 udp 123 ${hostname} 9000 typ host rport 8999`,
+    `candidate:1 1 tcp 123 ${hostname} 9 typ host tcptype active tcptype passive`,
   ]) {
     const result = await live.send(`${live.base}/candidate`, { method: 'POST', body: { candidate: { ...host, candidate } }, headers: live.pub });
     assert.equal(result.status, 400, candidate);
@@ -409,6 +425,23 @@ test('guest ICE accepts only numeric UDP host candidates in trickle and embedded
   const embeddedHost = await ready();
   const hostSdp = sdp(fingerprint).replace('m=video', 'a=candidate:1 1 udp 2130706431 192.0.2.8 9000 typ host generation 0\r\nm=video');
   assert.equal((await embeddedHost.send(`${embeddedHost.base}/offer`, { method: 'POST', body: { sdp: hostSdp }, headers: embeddedHost.pub })).status, 202);
+
+  const mixed = await ready();
+  const mixedSdp = sdp(fingerprint) + `a=${host.candidate}\r\na=${mdns.candidate}\r\na=${tcp.candidate}\r\n`;
+  assert.equal((await mixed.send(`${mixed.base}/offer`, { method: 'POST', body: { sdp: mixedSdp }, headers: mixed.pub })).status, 202);
+  assert.equal(mixed.store.get(mixed.room.id).offer, sdp(fingerprint) + `a=${host.candidate}\r\na=${mdns.candidate}\r\n`);
+  assert.equal(mixed.store.get(mixed.room.id).embeddedCandidates.publisher, 3);
+  for (let i = 0; i < 61; i++) {
+    assert.equal((await mixed.send(`${mixed.base}/candidate`, { method: 'POST', body: { candidate: tcp }, headers: mixed.pub })).status, 202);
+  }
+  const limited = await mixed.send(`${mixed.base}/candidate`, { method: 'POST', body: { candidate: tcp }, headers: mixed.pub });
+  assert.equal(limited.status, 429); assert.deepEqual(limited.data, { error: 'CAMERA_CANDIDATE_LIMIT' });
+  assert.deepEqual(mixed.store.get(mixed.room.id).candidates.publisher, []);
+  assert.equal(mixed.store.get(mixed.room.id).ignoredCandidates.publisher, 61);
+
+  const oversized = await ready();
+  const overLimit = await oversized.send(`${oversized.base}/offer`, { method: 'POST', body: { sdp: sdp(fingerprint) + `a=${tcp.candidate}\r\n`.repeat(65) }, headers: oversized.pub });
+  assert.equal(overLimit.status, 429); assert.equal(oversized.store.get(oversized.room.id).offer, null);
 });
 
 test('guest unknown, expired and revoked are identical 404s; join HTML never reveals phase/capabilities', async () => {
