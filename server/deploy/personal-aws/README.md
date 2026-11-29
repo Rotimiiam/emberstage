@@ -387,6 +387,75 @@ artifact cleanup is parent-owned, no deletes in this preparation pass.
   and direct persistent SQLite integrity/backup markers. `certbot renew --dry-run`
   is a separately approved guest check; not yet performed.
 
+## Daily UpCloud Nango S3 backup (2026-11-29)
+
+- Personal AWS bucket: `emberstage-nango-backup-962379336291`, region `us-east-1`.
+  Block Public Access is fully enabled, ACLs are disabled, versioning is enabled,
+  and the bucket enforces TLS plus SSE-S3. No lifecycle expiration or object-delete
+  permission is configured; backups are retained until a separately approved
+  retention window is chosen.
+- The portal EC2 profile `emberstage-account-ses` receives only `s3:PutObject` on
+  `daily/*` for this bucket. It cannot list, read, or delete backup objects. This
+  profile is also used by the portal for SES, so the live service can technically
+  write to that same backup prefix; the user explicitly accepted this shared-profile,
+  write-only boundary. The base service and SES IMDS drop-in are unchanged.
+- The portal host pulls a forced-command archive from the UpCloud Nango host over
+  strict-host SSH and uploads it directly to S3. The archive contains a consistent
+  PostgreSQL 16 logical dump, the matching Nango `.env` (including the encryption
+  key), Compose file, checksums and secret-free table counts. No backup data passes
+  through the Mac or is stored persistently on the portal host. Scratch is confined
+  to `/run` and removed after each run.
+- Daily timer is `emberstage-nango-backup.timer` at 03:15 UTC with persistent
+  catch-up and up to five minutes randomized delay. Manual `--verify-restore` sends
+  the uploaded archive to a network-isolated, tmpfs-only PostgreSQL 16 container on
+  UpCloud and compares aggregate counts; it never mounts the live database.
+- Preserve the original Nango encryption key; restore the database and its matching
+  environment secrets together. Never restore the S3 backup over the live database
+  automatically. The independent portal SQLite daily backup remains unchanged.
+
+Provision the new bucket with the dedicated control-plane profile only:
+
+```sh
+AWS=/Users/timiiiiiiii/.local/node/bin/aws
+PROFILE=personal-plundead
+BUCKET=emberstage-nango-backup-962379336291
+REGION=us-east-1
+"$AWS" --profile "$PROFILE" --region "$REGION" s3api create-bucket --bucket "$BUCKET"
+"$AWS" --profile "$PROFILE" --region "$REGION" s3api put-public-access-block --bucket "$BUCKET" \
+  --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+"$AWS" --profile "$PROFILE" --region "$REGION" s3api put-bucket-ownership-controls --bucket "$BUCKET" \
+  --ownership-controls Rules='[{ObjectOwnership=BucketOwnerEnforced}]'
+"$AWS" --profile "$PROFILE" --region "$REGION" s3api put-bucket-encryption --bucket "$BUCKET" \
+  --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+"$AWS" --profile "$PROFILE" --region "$REGION" s3api put-bucket-versioning --bucket "$BUCKET" \
+  --versioning-configuration Status=Enabled
+"$AWS" --profile "$PROFILE" --region "$REGION" s3api put-bucket-policy --bucket "$BUCKET" \
+  --policy file://server/deploy/personal-aws/nango-backup-bucket-policy.json
+"$AWS" --profile "$PROFILE" --region "$REGION" iam put-role-policy \
+  --role-name emberstage-account-ses --policy-name emberstage-nango-backup-write \
+  --policy-document file://server/deploy/personal-aws/nango-backup-write-policy.json
+```
+
+Deploy the committed helper files to each host over strict-host SSH (code only, no
+backup data), then:
+
+1. On the AWS host, run `sudo bash nango-backup-host-install.sh --execute
+   --prepare-key`. It creates the backup SSH key on AWS and emits only its public
+   key. Never copy the private key off that host.
+2. On UpCloud, run `sudo bash nango-backup-enable.sh --execute <public-key>`. It
+   appends one forced-command key restricted to the AWS EIP and adds only that EIP
+   to the host's SSH `/32` allowlist. It does not restart Nango.
+3. On AWS, run `sudo bash nango-backup-host-install.sh --execute --install
+   --host-fingerprint SHA256:...`. Use the ED25519 fingerprint from the already
+   verified UpCloud `known_hosts`; the helper compares it to a fresh keyscan before
+   writing known_hosts. It does not change the portal unit or runtime environment.
+4. Run one manual `sudo /usr/local/sbin/emberstage-nango-backup --verify-restore`.
+   Confirm the
+   `EMBERSTAGE_NANGO_BACKUP_AND_RESTORE_VERIFIED` marker and use the control-plane
+   AWS profile for a metadata-only check of AES256 encryption, expected checksum/
+   size, versioning and public-access block. Only then enable the timer with
+   `sudo systemctl enable --now emberstage-nango-backup.timer`.
+
 ## Backup and recovery / rollback
 
 Guest SQLite online backup uses native sqlite3 backup and integrity_check, daily

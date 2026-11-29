@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily Nango backup to personal AWS S3
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+Persistent=true
+RandomizedDelaySec=5m
+AccuracySec=1min
+Unit=emberstage-nango-backup.service
+
+[Install]
+WantedBy=timers.target

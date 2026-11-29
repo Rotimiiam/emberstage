@@ -1,0 +1,34 @@
+[Unit]
+Description=Upload a consistent Nango PostgreSQL backup to personal S3
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=emberstage-nango-backup
+Group=emberstage-nango-backup
+EnvironmentFile=/etc/emberstage/nango-backup/config.env
+Environment=AWS_REGION=us-east-1
+Environment=AWS_DEFAULT_REGION=us-east-1
+Environment=AWS_CONFIG_FILE=/dev/null
+Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null
+RuntimeDirectory=emberstage-nango-backup
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/sbin/emberstage-nango-backup
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/run/emberstage-nango-backup
+MemoryMax=1G
+TasksMax=32
+LimitNOFILE=1024
+StandardOutput=null
+StandardError=null

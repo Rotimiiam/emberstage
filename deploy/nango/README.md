@@ -30,6 +30,29 @@ Keep the host and container paths identical: Compose resolves `./nango-data` for
 - Replace the pinned Nango image digest only through a reviewed upgrade.
 - This stack does not expose Nango directly to Emberstage devices. Only the Emberstage control plane may use Nango's secret API.
 
+## Personal AWS backup
+
+The daily backup is initiated by the personal-AWS portal host and pulls from this
+UpCloud host over a root forced-command SSH key restricted to the AWS EIP. It runs
+an online `pg_dump` of the full `nango` database, packages the matching `.env` and
+pinned Compose file, validates checksums, and streams the archive through `/run`
+to `s3://emberstage-nango-backup-962379336291/daily/`. S3 is private, versioned,
+TLS-only, and uses SSE-S3. No lifecycle expiration is set; do not delete objects or
+rotate the encryption key without an approved recovery plan.
+
+The uploader uses the personal-AWS EC2 profile and has only `s3:PutObject` on the
+backup prefix. The portal shares that EC2 profile for SES, so its process can also
+write to the backup prefix but cannot read or delete backup objects. Backup data
+never passes through the operator Mac. The manual restore check uses a temporary,
+network-isolated PostgreSQL 16 container backed only by tmpfs; it does not touch
+the running Nango database.
+
+The forced SSH command is installed by `nango-backup-enable.sh`; the AWS side is
+installed by `server/deploy/personal-aws/nango-backup-host-install.sh`. The archive
+is a logical dump, not a copy of live `nango-data/`, and its `.env` is necessary to
+restore the database and keep the encryption key, DB credentials, dashboard auth,
+public URLs and environment API keys paired. No S3 retention/delete policy is set.
+
 Emberstage's control plane uses Nango for Twitch, YouTube, and Facebook Page or personal-profile connections. Set `NANGO_BASE_URL`, `NANGO_CONNECT_BASE_URL`, and the server-only `NANGO_SECRET_KEY` as described in `server/.env.example`. Self-hosting removes the Nango Cloud connection quota, not provider approval requirements or infrastructure limits.
 
 ## Facebook Pages & Profiles
