@@ -194,6 +194,12 @@ server {
     add_header Strict-Transport-Security "max-age=86400" always;
     add_header X-Content-Type-Options nosniff always;
     location = / { return 404; }
+    location = /.well-known/assetlinks.json {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host live.emberstage.live;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+    }
     location ^~ /api/streams/ { return 403; }
     location ^~ /api/camera/ {
         proxy_pass http://127.0.0.1:3000;
