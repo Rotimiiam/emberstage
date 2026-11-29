@@ -97,13 +97,17 @@ if response.get('ETag', '').strip('"') != md5.hexdigest():
 PY
 
 if [[ "$VERIFY_RESTORE" == true ]]; then
-  RESULT=$(ssh -T -i "$SSH_KEY" \
-    -o IdentitiesOnly=yes \
-    -o BatchMode=yes \
-    -o StrictHostKeyChecking=yes \
-    -o UserKnownHostsFile="$KNOWN_HOSTS" \
-    -o ConnectTimeout=15 \
-    "root@$NANGO_BACKUP_HOST" restore-check <"$ARCHIVE" 2>/dev/null)
+  if ! RESULT=$(ssh -T -i "$SSH_KEY" \
+      -o IdentitiesOnly=yes \
+      -o BatchMode=yes \
+      -o StrictHostKeyChecking=yes \
+      -o UserKnownHostsFile="$KNOWN_HOSTS" \
+      -o ConnectTimeout=15 \
+      "root@$NANGO_BACKUP_HOST" restore-check <"$ARCHIVE" 2>"$WORK/restore.err"); then
+    STAGE=$(sed -n 's/^EMBERSTAGE_NANGO_RESTORE_FAILED stage=\([a-z_]*\)$/\1/p' "$WORK/restore.err" | tail -n 1)
+    printf 'EMBERSTAGE_NANGO_RESTORE_FAILED stage=%s\n' "${STAGE:-unknown}" >&2
+    exit 1
+  fi
   [[ "$RESULT" == 'EMBERSTAGE_NANGO_RESTORE_VERIFIED' ]]
 fi
 

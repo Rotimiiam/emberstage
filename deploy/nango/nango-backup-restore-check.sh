@@ -5,9 +5,15 @@ umask 077
 [[ "$(id -u)" -eq 0 ]]
 WORK=$(mktemp -d /run/emberstage-nango-restore-check.XXXXXXXX)
 CONTAINER="emberstage-nango-restore-$(basename "$WORK" | tr -cd '[:alnum:]')"
+STAGE=archive_read
 cleanup() {
+  result=$?
+  if [[ "$result" -ne 0 ]]; then
+    printf 'EMBERSTAGE_NANGO_RESTORE_FAILED stage=%s\n' "$STAGE" >&2
+  fi
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   rm -rf -- "$WORK"
+  exit "$result"
 }
 trap cleanup EXIT
 
@@ -79,10 +85,12 @@ if not all(env.get(key) for key in (
     raise SystemExit(1)
 PY
 
+STAGE=archive_list
 docker run --rm --network none \
   --volume "$WORK/nango.dump:/nango.dump:ro" \
   --entrypoint pg_restore postgres:16.0-alpine \
   --list /nango.dump >/dev/null 2>&1
+STAGE=temporary_postgres
 docker run --detach --rm --name "$CONTAINER" --network none \
   --memory=1g --cpus=1 --tmpfs /var/lib/postgresql/data:rw,size=1g \
   -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16.0-alpine >/dev/null 2>&1
@@ -97,9 +105,12 @@ for _ in $(seq 1 60); do
 done
 [[ "$ready" == true ]]
 docker exec "$CONTAINER" createdb -U postgres nango_restore_verify >/dev/null 2>&1
-docker exec -i "$CONTAINER" pg_restore --exit-on-error --no-owner --no-acl \
-  -U postgres -d nango_restore_verify - <"$WORK/nango.dump" >/dev/null 2>&1
+docker cp "$WORK/nango.dump" "$CONTAINER:/tmp/nango.dump" >/dev/null 2>&1
+STAGE=postgres_restore
+docker exec "$CONTAINER" pg_restore --exit-on-error --no-owner --no-acl \
+  -U postgres -d nango_restore_verify /tmp/nango.dump >/dev/null 2>&1
 
+STAGE=counts_compare
 RESTORED_COUNTS=$(docker exec "$CONTAINER" psql -U postgres -d nango_restore_verify -Atqc "$(cat <<'SQL'
 WITH counts AS (
   SELECT 'accounts' AS metric, count(*)::text AS value FROM nango._nango_accounts
@@ -127,4 +138,5 @@ SELECT metric || E'\t' || value FROM counts ORDER BY metric;
 SQL
 )" 2>/dev/null)
 diff -u "$WORK/counts.tsv" <(printf '%s\n' "$RESTORED_COUNTS") >/dev/null
+STAGE=done
 printf 'EMBERSTAGE_NANGO_RESTORE_VERIFIED\n'
