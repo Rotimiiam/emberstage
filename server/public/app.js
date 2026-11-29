@@ -114,22 +114,22 @@ const FOCUSABLE_SELECTOR = [
 
 const PORTAL_VIEWS = {
   overview: {
-    kicker: 'Studio deck',
+    kicker: 'Portal Studio',
     title: 'Livestreaming',
     subtitle: 'Manage the destinations for this workspace.'
   },
   broadcasts: {
-    kicker: 'Studio deck',
-    title: 'Channels',
+    kicker: 'Portal Studio',
+    title: 'Channels & Destinations',
     subtitle: 'Connected destinations, custom RTMP, and YouTube planning.'
   },
   devices: {
-    kicker: 'Studio deck',
+    kicker: 'Portal Studio',
     title: 'Devices',
     subtitle: 'Pairing codes, device access, and encoder setup.'
   },
   workspace: {
-    kicker: 'Studio deck',
+    kicker: 'Portal Studio',
     title: 'Workspace',
     subtitle: 'Plan, billing, and who can manage this workspace.'
   }
@@ -1012,9 +1012,14 @@ function setActiveView(viewName, options = {}) {
   const subtitleEl = document.getElementById('view-subtitle');
   const kickerEl = document.getElementById('view-kicker');
   const viewMeta = PORTAL_VIEWS[nextView];
-  if (titleEl) titleEl.textContent = viewMeta.title;
+  if (titleEl) {
+    titleEl.textContent = viewMeta.title;
+    titleEl.classList.toggle('is-page-title', nextView === 'broadcasts');
+  }
   if (subtitleEl) subtitleEl.textContent = viewMeta.subtitle;
   if (kickerEl) kickerEl.textContent = viewMeta.kicker;
+  document.getElementById('app-view')?.classList.toggle('is-channels', nextView === 'broadcasts');
+  document.getElementById('app-view')?.classList.toggle('is-livestream', nextView === 'overview');
 
   document.querySelectorAll?.('.portal-view').forEach((section) => {
     const active = section.dataset.view === nextView;
@@ -1937,8 +1942,7 @@ function renderDevicesPanel() {
       ${renderStatus('devices')}
       <div class="pairing-shell">
         <div>
-          <p class="field-label">Pairing</p>
-          <h3>${pairingBlocked ? 'Pairing unavailable' : 'Create a short pairing code'}</h3>
+          <h3>${pairingBlocked ? 'Pairing unavailable' : 'Pairing'}</h3>
           <p class="section-copy">${escapeHtml(pairingBlocked || 'The dock uses this short-lived code once, then keeps its own device session.')}</p>
         </div>
         <form id="pairing-code-form" class="pairing-inline-form">
@@ -3180,7 +3184,7 @@ async function init() {
 
 document.addEventListener('DOMContentLoaded', init);
 
-const ANIMATION_33_SOURCE_SHA256 = 'ec82cbb75876c0ca981b0b1ae2ed9c1eba0135c533b8d1feab971ae20ed04fcc';
+const ANIMATION_258_SOURCE_SHA256 = '829194cc2f0c9b2368037350b461f0c216fc6a826f26386754d165fdaedfaa5a';
 const BACKDROP_MAX_EDGE = 1280;
 
 const vs = `attribute vec2 a_position;
@@ -3190,66 +3194,54 @@ void main() {
   gl_Position = vec4(a_position, 0.0, 1.0);
 }`;
   const fs = `precision highp float;
-
 uniform float u_time;
 uniform vec2 u_resolution;
 uniform vec2 u_mouse;
-varying vec2 v_texCoord;
 
-float hash(vec2 p) {
-  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+vec2 hash(vec2 p) {
+  p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+  return -1.0 + 2.0 * fract(sin(p) * 43758.5453123);
 }
 
 float noise(vec2 p) {
   vec2 i = floor(p);
   vec2 f = fract(p);
   vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(
-    mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
-    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
-    u.y
-  );
-}
-
-float fbm(vec2 p) {
-  float v = 0.0;
-  float a = 0.5;
-  mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-  for (int i = 0; i < 4; i++) {
-    v += a * noise(p);
-    p = rot * p * 2.0;
-    a *= 0.5;
-  }
-  return v;
+  return mix(mix(dot(hash(i + vec2(0.0, 0.0)), f - vec2(0.0, 0.0)),
+                 dot(hash(i + vec2(1.0, 0.0)), f - vec2(1.0, 0.0)), u.x),
+             mix(dot(hash(i + vec2(0.0, 1.0)), f - vec2(0.0, 1.0)),
+                 dot(hash(i + vec2(1.0, 1.0)), f - vec2(1.0, 1.0)), u.x), u.y);
 }
 
 void main() {
-  vec2 uv = v_texCoord;
-  vec2 aspect = vec2(u_resolution.x / max(u_resolution.y, 1.0), 1.0);
-  vec2 p = (uv - 0.5) * aspect;
-
-  float t = u_time * 0.12;
-  vec2 mouseNorm = (u_mouse / max(u_resolution, vec2(1.0))) - 0.5;
-
-  float q = fbm(p * 1.6 + vec2(t * 0.6, -t * 0.4));
-  float r = fbm(p * 2.2 + vec2(q + t * 0.3, -q + t * 0.5) + mouseNorm * 0.15);
-
-  vec3 obsidianDeep = vec3(0.039, 0.059, 0.078);
-  vec3 obsidianMid  = vec3(0.075, 0.102, 0.135);
-  vec3 emberOrange  = vec3(1.0, 0.333, 0.0);
-  vec3 emberAmber   = vec3(1.0, 0.55, 0.1);
-
-  vec3 col = mix(obsidianDeep, obsidianMid, smoothstep(0.2, 0.8, r));
-
-  // Subtle flowing ember aura
-  float emberMask = smoothstep(0.52, 0.88, r) * smoothstep(0.95, 0.15, length(p * 0.85));
-  col += emberOrange * emberMask * 0.18;
-  col += emberAmber * pow(emberMask, 2.0) * 0.10;
-
-  // Soft vignette
-  float vignette = smoothstep(1.25, 0.25, length(p));
-  col *= mix(0.65, 1.0, vignette);
-
+  vec2 st = gl_FragCoord.xy / u_resolution.xy;
+  vec2 pos = (st - 0.5) * vec2(u_resolution.x / u_resolution.y, 1.0);
+  vec2 mouse = (u_mouse / u_resolution.xy - 0.5) * vec2(u_resolution.x / u_resolution.y, 1.0);
+  float mouseDist = length(pos - mouse);
+  float mouseGlow = smoothstep(0.6, 0.0, mouseDist) * 0.12;
+  float t = u_time * 0.22;
+  float n1 = noise(pos * 1.4 + vec2(t * 0.35, t * 0.2));
+  float n2 = noise(pos * 2.8 - vec2(t * 0.25, t * 0.4) + n1 * 0.5);
+  float n3 = noise(pos * 4.2 + vec2(t * 0.15, -t * 0.25) + n2 * 0.3);
+  vec2 c1 = vec2(sin(t * 0.5) * 0.45, cos(t * 0.4) * 0.35);
+  vec2 c2 = vec2(-0.35 + cos(t * 0.35) * 0.3, 0.25 + sin(t * 0.45) * 0.25);
+  vec2 c3 = vec2(0.3 + sin(t * 0.6) * 0.2, -0.3 + cos(t * 0.5) * 0.2);
+  float blob1 = smoothstep(0.9, 0.05, length(pos - c1) + n1 * 0.22);
+  float blob2 = smoothstep(0.8, 0.05, length(pos - c2) + n2 * 0.18);
+  float blob3 = smoothstep(0.7, 0.05, length(pos - c3) + n3 * 0.15);
+  vec3 baseWhite = vec3(248.0/255.0, 250.0/255.0, 255.0/255.0);
+  vec3 softIceBlue = vec3(232.0/255.0, 240.0/255.0, 254.0/255.0);
+  vec3 emberPeach = vec3(255.0/255.0, 218.0/255.0, 196.0/255.0);
+  vec3 emberOrange = vec3(255.0/255.0, 115.0/255.0, 45.0/255.0);
+  vec3 sunGold = vec3(255.0/255.0, 185.0/255.0, 100.0/255.0);
+  vec3 col = mix(baseWhite, softIceBlue, st.y * 0.65 + n1 * 0.15);
+  col = mix(col, emberPeach, blob1 * 0.35);
+  col = mix(col, sunGold, blob2 * 0.22);
+  col = mix(col, emberOrange, (blob3 * 0.12 + mouseGlow));
+  float sheen = smoothstep(0.3, 0.7, n2 * 0.5 + 0.5) * 0.06;
+  col += vec3(sheen);
+  float edge = length(st - 0.5);
+  col = mix(col, baseWhite, smoothstep(0.35, 0.85, edge) * 0.25);
   gl_FragColor = vec4(col, 1.0);
 }`;
 
@@ -3377,7 +3369,7 @@ function mountPortalBackdrop() {
     start,
     stop,
     draw,
-    sourceSha256: ANIMATION_33_SOURCE_SHA256,
+    sourceSha256: ANIMATION_258_SOURCE_SHA256,
     maxEdge: BACKDROP_MAX_EDGE
   };
 }

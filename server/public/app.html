@@ -8,9 +8,9 @@
   <link rel="stylesheet" href="/assets/css/emberstage_brand.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
   <title>Emberstage Portal</title>
-  <!-- Stitch portal a3e465d19127422ea2fc2e259ca488de, c22f9aff035b46678c8ab62467ed9297, 5f138d26fd7742a7949c636b4f6d2025, a72ecba7d9ea4edbae287331037ab44b; sign-in 2d79e4101ee840b88217ab20430f433a; email confirmation 568b2ff445334d09a5e6637e7a7f18d1 -->
+  <!-- Light exports d5b1e53e4e8e46a2ad73b80de223014d, 2d61c85e463143d59a33cfc393099989, b13165b258694a2e8f713a7d0c7d01bd, 1b486cdb68444b66bfa582986130b55a, 6f99c828790b4476ae766b5171d8e53c; shader 7483cb548fa349a591ff187914ed9ed3. Email confirmation 568b2ff445334d09a5e6637e7a7f18d1. -->
   <link rel="stylesheet" href="/app/app.css">
 </head>
 <body>
@@ -228,9 +228,15 @@
       <div id="auth-view" class="auth-layout">
         <section class="auth-stage" aria-label="Emberstage account">
           <div class="auth-context">
-            <img class="auth-mark" src="/assets/brand/emberstage-logo.svg" alt="">
-            <h1 class="auth-word">Emberstage</h1>
-            <p class="auth-context-copy">Account portal for workspaces, pairing, and billing.</p>
+            <div class="auth-brand-row">
+              <img class="auth-mark" src="/assets/brand/emberstage-logo.svg" alt="">
+              <div>
+                <h1 class="auth-word">Emberstage</h1>
+                <p class="auth-kicker">Live broadcast control plane</p>
+              </div>
+            </div>
+            <p class="auth-lead">Unified authentication for live operations, stream destinations, and studio pairing.</p>
+            <p class="auth-context-copy">Account portal for workspaces, hardware deck pairing, and billing.</p>
           </div>
 
           <section class="auth-card panel" aria-labelledby="auth-title">
@@ -295,33 +301,15 @@
       </div>
 
       <div id="app-view" class="portal-app" style="display: none;">
-        <header class="studio-topbar">
-          <div class="studio-brand-cluster">
-            <a class="studio-brand" href="#overview" data-action="open-view" data-view="overview" data-portal-view="overview">
-              <img class="sidebar-logo" src="/assets/brand/emberstage-logo.svg" alt="">
-              <img class="sidebar-wordmark" src="/assets/brand/emberstage-wordmark.svg" alt="Emberstage">
-            </a>
-            <span class="studio-brand-rule" aria-hidden="true"></span>
-            <div class="workspace-chip" aria-label="Active workspace">
-              <span class="workspace-chip-kicker">Workspace</span>
-              <strong id="header-workspace-name">--</strong>
-              <span id="header-workspace-plan">Free</span>
-            </div>
-          </div>
-          <div class="studio-top-actions">
-            <button id="studio-upgrade-btn" class="btn studio-upgrade" type="button" data-action="open-view" data-view="workspace" hidden>Upgrade</button>
-            <button id="refresh-portal-btn" class="studio-icon-btn" type="button" aria-label="Refresh workspace">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </button>
-            <div class="operator-avatar" id="header-user-mark" aria-hidden="true">--</div>
-            <span id="header-user-email" class="sr-only">--</span>
-            <span id="header-user-role" class="sr-only">Workspace member</span>
-          </div>
-        </header>
-
         <aside class="app-sidebar" aria-label="Studio deck">
+          <a class="studio-brand" href="#overview" data-action="open-view" data-view="overview" data-portal-view="overview">
+            <img class="sidebar-logo" src="/assets/brand/emberstage-logo.svg" alt="">
+            <span class="studio-brand-copy">
+              <span class="studio-word">Emberstage</span>
+              <span class="studio-kicker">Portal Studio</span>
+            </span>
+          </a>
           <div class="sidebar-top">
-            <p class="sidebar-kicker">Studio deck</p>
             <nav class="sidebar-nav" aria-label="Portal sections">
               <button id="nav-overview" class="nav-link" type="button" data-action="open-view" data-view="overview" data-portal-view="overview">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 4.5v2.2M12 17.3v2.2M4.5 12h2.2M17.3 12h2.2M6.7 6.7l1.6 1.6M15.7 15.7l1.6 1.6M17.3 6.7l-1.6 1.6M8.3 15.7l-1.6 1.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
@@ -343,20 +331,40 @@
           </div>
           <div class="sidebar-bottom">
             <div class="ingest-tally" aria-live="polite">
-              <span>Ingest tally</span>
               <strong id="sidebar-ingest-tally"><i></i>Standby</strong>
+              <span>Ingest</span>
             </div>
-            <button id="logout-btn" class="nav-link nav-link-quiet" type="button">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 7V5.5A1.5 1.5 0 0 1 11.5 4h7A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 10 18.5V17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M13 12H4m0 0 2.4-2.4M4 12l2.4 2.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <span>Sign out</span>
-            </button>
           </div>
         </aside>
 
         <div class="app-main">
+          <header class="studio-topbar">
+            <a class="mobile-studio-brand studio-brand" href="#overview" data-action="open-view" data-view="overview">
+              <img class="sidebar-logo" src="/assets/brand/emberstage-logo.svg" alt="">
+              <span class="studio-word">Emberstage</span>
+            </a>
+            <div class="workspace-chip" aria-label="Active workspace">
+              <span class="workspace-chip-copy">
+                <strong id="header-workspace-name">--</strong>
+                <span id="header-workspace-plan">Free</span>
+              </span>
+            </div>
+            <div class="studio-top-actions">
+              <button id="studio-upgrade-btn" class="btn studio-upgrade" type="button" data-action="open-view" data-view="workspace" hidden>Upgrade</button>
+              <button id="refresh-portal-btn" class="studio-icon-btn" type="button" aria-label="Refresh workspace">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div class="operator-avatar" id="header-user-mark" aria-hidden="true">--</div>
+              <button id="logout-btn" class="studio-icon-btn" type="button" aria-label="Sign out">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 7V5.5A1.5 1.5 0 0 1 11.5 4h7A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 10 18.5V17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M13 12H4m0 0 2.4-2.4M4 12l2.4 2.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <span id="header-user-email" class="sr-only">--</span>
+              <span id="header-user-role" class="sr-only">Workspace member</span>
+            </div>
+          </header>
           <div class="studio-page-head">
             <div class="topbar-copy">
-              <p class="eyebrow" id="view-kicker">Studio deck</p>
+              <p class="eyebrow" id="view-kicker">Portal Studio</p>
               <h2 id="view-title">Livestreaming</h2>
               <p id="view-subtitle" class="topbar-subtitle">Manage the destinations for this workspace.</p>
             </div>
@@ -370,8 +378,8 @@
             <div class="live-stage">
               <section class="player-stage" aria-labelledby="player-stage-title">
                 <div class="player-meta">
-                  <span id="active-session-chip" class="status-chip status-chip-muted">Checking session</span>
-                  <p id="command-stage-title" class="player-status-line">No signal</p>
+                    <span id="active-session-chip" class="status-chip status-chip-muted">Checking session</span>
+                    <p id="command-stage-title" class="player-status-line">No signal</p>
                 </div>
                 <div class="player-frame">
                   <video id="live-preview" class="live-preview" aria-label="Livestream preview"></video>
@@ -399,23 +407,13 @@
           </section>
 
           <section id="devices-view" class="portal-view" data-view="devices" hidden aria-labelledby="devices-view-title">
+            <h2 id="devices-view-title" class="sr-only">Devices</h2>
             <div class="devices-layout">
               <section class="card panel" aria-labelledby="devices-view-title">
-                <div class="section-head">
-                  <div>
-                    <p class="eyebrow">Pairing</p>
-                    <h2 id="devices-view-title">Devices</h2>
-                  </div>
-                </div>
                 <div id="devices-panel"></div>
               </section>
-              <aside class="card panel encoder-rail" aria-labelledby="encoder-title">
-                <div class="section-head">
-                  <div>
-                    <p class="eyebrow">Optional</p>
-                    <h2 id="encoder-title">Encoder setup</h2>
-                  </div>
-                </div>
+              <aside class="card panel encoder-rail">
+                <h2 id="encoder-title" class="sr-only">Encoder setup</h2>
                 <div id="encoder-panel"></div>
               </aside>
             </div>
@@ -423,15 +421,17 @@
 
           <section id="workspace-view" class="portal-view" data-view="workspace" hidden aria-labelledby="workspace-view-title">
             <section class="card panel">
-              <div class="section-head">
-                <div>
-                  <p class="eyebrow">Workspace</p>
-                  <h2 id="workspace-view-title">Billing and access</h2>
-                </div>
-              </div>
+              <h2 id="workspace-view-title" class="sr-only">Billing and access</h2>
               <div id="subscription-panel"></div>
             </section>
           </section>
+
+          <nav class="mobile-nav" aria-label="Portal sections">
+            <button class="mobile-nav-link" type="button" data-action="open-view" data-view="overview" data-portal-view="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 4.5v2.2M12 17.3v2.2M4.5 12h2.2M17.3 12h2.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span>Livestreaming</span></button>
+            <button class="mobile-nav-link" type="button" data-action="open-view" data-view="broadcasts" data-portal-view="broadcasts"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="4" cy="5" r="2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="20" cy="5" r="2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="4" cy="19" r="2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="20" cy="19" r="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m6 7 4 3m4 0 4-3m-12 10 4-3m4 0 4 3" fill="none" stroke="currentColor" stroke-width="1.7"/></svg><span>Channels</span></button>
+            <button class="mobile-nav-link" type="button" data-action="open-view" data-view="devices" data-portal-view="devices"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8 7h8M8 12h8M8 17h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span>Devices</span></button>
+            <button class="mobile-nav-link" type="button" data-action="open-view" data-view="workspace" data-portal-view="workspace"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v14H4zM9 7V3h6v4M4 12h16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg><span>Workspace</span></button>
+          </nav>
 
           <div id="channels-panel" hidden></div>
         </div>
