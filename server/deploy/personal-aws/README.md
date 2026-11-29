@@ -415,6 +415,20 @@ artifact cleanup is parent-owned, no deletes in this preparation pass.
   environment secrets together. Never restore the S3 backup over the live database
   automatically. The independent portal SQLite daily backup remains unchanged.
 
+## Nango prod cutover (2026-11-29)
+
+- Live portal `runtime.env` now points at `https://nango.emberstage.live` with the
+  UpCloud prod environment key. The previous file was copied to
+  `/etc/emberstage/runtime.env.bak-20261129T212421Z` before the edit. Rollback is
+  that copy plus `systemctl restart emberstage.service`.
+- Dev state was copied into prod, not moved. Both environments have two integrations
+  (`youtube`, `facebook`) and two connections for workspace
+  `w_782e3de943f4dfbbadcd3049`. Twitch has no integration or connection.
+- The post-migration archive is
+  `s3://emberstage-nango-backup-962379336291/nango/daily/2026-11-29T211651Z/backup.tar.gz`.
+  Daily backups run on UpCloud at 00:00 UTC via
+  `emberstage-nango-backup-simple.timer`, not the portal-host timer described above.
+
 Provision the new bucket with the dedicated control-plane profile only:
 
 ```sh
