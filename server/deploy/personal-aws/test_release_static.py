@@ -1,7 +1,11 @@
 import ast
 import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
+import stat
+import tempfile
 import types
 import unittest
 import urllib.error
@@ -12,11 +16,12 @@ SOURCE = Path(__file__).with_name('release-static.py')
 
 def load_functions():
     tree = ast.parse(SOURCE.read_text())
-    names = {'manifest', 'health', 'digest'}
+    names = {'manifest', 'pinned_manifest', 'health', 'digest', 'safe', 'dependency_inventory', 'dependency_digest'}
     definitions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
     namespace = {
         'Path': Path,
         'hashlib': hashlib,
+        'stat': stat,
         're': __import__('re'),
         'json': json,
         'urllib': types.SimpleNamespace(error=urllib.error),
@@ -30,10 +35,50 @@ def load_functions():
 class StaticReleaseTests(unittest.TestCase):
     def test_manifest_matches_fresh_live_release_inventory(self):
         functions = load_functions()
-        lines = '\n'.join(f'{index:064x}  file-{index}' for index in range(25)).encode()
-        self.assertEqual(len(functions['manifest'](lines)), 25)
+        lines = '\n'.join(f'{index:064x}  file-{index}' for index in range(29)).encode()
+        functions['SOURCE_MANIFEST_SHA256'] = hashlib.sha256(lines).hexdigest()
+        self.assertEqual(len(functions['pinned_manifest'](lines)), 29)
+        changed = lines.replace(b'file-0', b'file-x', 1)
         with self.assertRaises(AssertionError):
-            functions['manifest']('\n'.join(f'{index:064x}  file-{index}' for index in range(24)).encode())
+            functions['pinned_manifest'](changed)
+        with self.assertRaises(AssertionError):
+            functions['manifest']('\n'.join(f'{index:064x}  file-{index}' for index in range(28)).encode())
+
+    def test_node_modules_copy_is_complete_owned_and_hash_identical(self):
+        functions = load_functions()
+        uid = os.geteuid()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            source, target = root / 'source', root / 'target'
+            for release in (source, target):
+                (release / 'server/node_modules/@aws-sdk/client-sesv2').mkdir(parents=True)
+                (release / 'server/node_modules/@aws-sdk/client-sesv2/package.json').write_text('{"version":"3.1179.0"}')
+                (release / 'server/node_modules/@aws-sdk/client-sesv2/index.js').write_text('export const send = true;')
+                (release / 'server/package.json').parent.mkdir(parents=True, exist_ok=True)
+                (release / 'server/package.json').write_text('{"dependencies":{"@aws-sdk/client-sesv2":"3.1179.0"}}')
+                (release / 'server/package-lock.json').write_text('{"packages":{"node_modules/@aws-sdk/client-sesv2":{"version":"3.1179.0"}}}')
+            shutil.rmtree(target / 'server/node_modules')
+            expected = functions['dependency_inventory'](source, owner=uid)
+            shutil.copytree(source / 'server/node_modules', target / 'server/node_modules', symlinks=False,
+                            copy_function=shutil.copy2)
+            self.assertEqual(functions['dependency_inventory'](target, owner=uid), expected)
+            self.assertEqual(functions['dependency_digest'](expected),
+                             functions['dependency_digest'](functions['dependency_inventory'](target, owner=uid)))
+            (target / 'server/node_modules/@aws-sdk/client-sesv2/index.js').write_text('changed')
+            self.assertNotEqual(functions['dependency_inventory'](target, owner=uid), expected)
+
+    def test_node_modules_symlink_is_rejected(self):
+        functions = load_functions()
+        with tempfile.TemporaryDirectory() as temporary:
+            release = Path(temporary).resolve()
+            root = release / 'server/node_modules'
+            (root / '@aws-sdk/client-sesv2').mkdir(parents=True)
+            (release / 'server/package.json').write_text('{"dependencies":{"@aws-sdk/client-sesv2":"3.1179.0"}}')
+            (release / 'server/package-lock.json').write_text('{"packages":{"node_modules/@aws-sdk/client-sesv2":{"version":"3.1179.0"}}}')
+            (root / '@aws-sdk/client-sesv2/package.json').write_text('{"version":"3.1179.0"}')
+            (root / 'escape').symlink_to(release)
+            with self.assertRaises(AssertionError):
+                functions['dependency_inventory'](release, owner=os.geteuid())
 
     def test_health_requires_email_confirmation_and_all_static_hashes(self):
         functions = load_functions()

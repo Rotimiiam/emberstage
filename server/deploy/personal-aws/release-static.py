@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -15,7 +17,9 @@ import time
 import urllib.error
 import urllib.request
 
-OLD = '9b02de7f7ccdd7167a206e2f6d223abf7c51f0786fdc8ebea5021c3349935013'
+OLD = 'e6af06032fc289a00c005574aca201b72e1a52fe5c3fe91535ba182de6b32b98'
+SOURCE_MANIFEST_SHA256 = '2c3955d969821ef8a0091b44736eaf0e9dbc90a5d5ca0dd95404c36aa47bdbfe'
+SOURCE_DEPENDENCY_TREE_SHA256 = 'aa140309070baa0789fb9cd71ab968656b32d0756a1632663cd0216340e1b82a'
 INSTANCE = 'i-0c84a5d8668e47d8b'
 ORIGIN = 'https://account.emberstage.live'
 ALLOWED = {'server/public/app.html', 'server/public/app.css', 'server/public/app.js',
@@ -56,8 +60,40 @@ def manifest(data):
         p = Path(n)
         assert not p.is_absolute() and '..' not in p.parts
         result[n] = h
-    assert len(result) == 25
+    assert len(result) == 29
     return result
+
+
+def pinned_manifest(data):
+    assert digest(data) == SOURCE_MANIFEST_SHA256
+    return manifest(data)
+
+
+def dependency_inventory(release, owner=0):
+    release = safe(release)
+    root = safe(release / 'server/node_modules')
+    assert root.is_dir()
+    entries = []
+    for path in sorted([root, *root.rglob('*')]):
+        path = safe(path)
+        info = path.lstat()
+        assert info.st_uid == owner and not info.st_mode & 0o022
+        mode = stat.S_IMODE(info.st_mode)
+        if stat.S_ISDIR(info.st_mode):
+            entries.append({'path': str(path.relative_to(release)), 'kind': 'dir', 'mode': mode, 'sha256': None})
+        else:
+            assert stat.S_ISREG(info.st_mode)
+            entries.append({'path': str(path.relative_to(release)), 'kind': 'file', 'mode': mode,
+                            'sha256': digest(path.read_bytes())})
+    package = json.loads((release / 'server/package.json').read_bytes())
+    lock = json.loads((release / 'server/package-lock.json').read_bytes())
+    assert package['dependencies'].get('@aws-sdk/client-sesv2') == '3.1179.0'
+    assert lock['packages']['node_modules/@aws-sdk/client-sesv2']['version'] == '3.1179.0'
+    return entries
+
+
+def dependency_digest(entries):
+    return digest(json.dumps(entries, sort_keys=True, separators=(',', ':')).encode())
 
 
 def command(args):
@@ -152,13 +188,15 @@ try:
     root = safe('/opt/emberstage'); old_path = safe(root / 'releases' / OLD)
     current = root / 'current'
     assert current.is_symlink() and os.readlink(current) == 'releases/' + OLD
-    old_manifest = manifest(safe(old_path / 'SHA256SUMS').read_bytes())
+    old_manifest = pinned_manifest(safe(old_path / 'SHA256SUMS').read_bytes())
     for n, h in old_manifest.items():
         p = safe(old_path / n); assert p.stat().st_uid == 0 and digest(p.read_bytes()) == h
+    old_dependencies = dependency_inventory(old_path)
+    assert dependency_digest(old_dependencies) == SOURCE_DEPENDENCY_TREE_SHA256
     assert digest(bundle.read_bytes()) == new
     with tarfile.open(bundle) as archive:
         members = archive.getmembers()
-        assert len(members) == 26 and len({m.name for m in members}) == 26
+        assert len(members) == 30 and len({m.name for m in members}) == 30
         assert all(m.isfile() and m.size < 4 * 1024 * 1024 for m in members)
         new_manifest = manifest(archive.extractfile('SHA256SUMS').read())
         assert set(new_manifest) == set(old_manifest)
@@ -166,7 +204,8 @@ try:
         assert all(new_manifest[n] == old_manifest[n] for n in old_manifest if n not in ALLOWED)
         content = {m.name: archive.extractfile(m).read() for m in members}
         assert all(digest(content[n]) == h for n, h in new_manifest.items())
-    state = {'old_release': OLD, 'new_release': new, 'protected': protected()}
+    state = {'old_release': OLD, 'new_release': new, 'protected': protected(),
+             'dependency_tree_sha256': SOURCE_DEPENDENCY_TREE_SHA256}
     database = safe('/var/lib/emberstage/emberstage.db')
     db_stat = database.stat(); state['database_identity'] = [db_stat.st_dev, db_stat.st_ino]
     journal = safe('/var/backups/emberstage/static-release-' + new + '.json')
@@ -183,6 +222,14 @@ try:
         p = safe(target / n)
         p.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
         p.write_bytes(data); p.chmod(0o644)
+    shutil.copytree(old_path / 'server/node_modules', target / 'server/node_modules', symlinks=False,
+                    copy_function=shutil.copy2)
+    staged_dependencies = dependency_inventory(target)
+    assert staged_dependencies == old_dependencies
+    assert dependency_digest(staged_dependencies) == state['dependency_tree_sha256']
+    dependency_files = {item['path'] for item in staged_dependencies if item['kind'] == 'file'}
+    actual_files = {str(p.relative_to(target)) for p in target.rglob('*') if p.is_file()}
+    assert actual_files == set(new_manifest) | {'SHA256SUMS'} | dependency_files
     os.umask(0o077)
     assert protected() == state['protected']
     assert current.is_symlink() and os.readlink(current) == 'releases/' + OLD
@@ -192,6 +239,7 @@ try:
     switched = True; record('new_code_current')
     command(['systemctl', 'restart', 'emberstage'])
     health(new_manifest)
+    assert dependency_inventory(target) == old_dependencies
     assert protected() == state['protected']
     now = database.stat(); assert [now.st_dev, now.st_ino] == state['database_identity']
     with sqlite3.connect('file:' + str(database) + '?mode=ro', uri=True) as db:
@@ -209,6 +257,7 @@ except Exception:
             replace_current(OLD, '.current-rollback-' + state['new_release'])
             command(['systemctl', 'restart', 'emberstage'])
             health(old_manifest)
+            assert dependency_inventory(old_path) == old_dependencies
             assert protected() == state['protected']
             record('rolled_back_old_code_live_db_retained')
             print('EMBERSTAGE_STATIC_RELEASE_ROLLED_BACK_CODE_ONLY')
