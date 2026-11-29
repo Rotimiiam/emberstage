@@ -13,21 +13,26 @@ sending if its MX becomes invalid. The new `_dmarc.emberstage.live` policy is
 `v=DMARC1; p=none`. Existing Zoho MX, SPF and DKIM records, website DNS and both
 account/phone host records remain unchanged. This does not provision a mailbox.
 
-SES remains in sandbox (200 messages/day, one/second). One transactional
-production-access request was submitted; review is `PENDING`. Do not enable a
-public signup flow that relies on sending to unverified recipients until AWS
-approves access and the complete confirmation flow passes its release checks.
-The hosted application has not changed. No VM role, administrator credential
-transfer, security-group edit or service restart was performed for this step.
+AWS granted the single transactional production-access request. Fresh SES
+readback returned production access and sending enabled, review `GRANTED`.
+The hosted application has not changed at this preparation checkpoint. No
+administrator credentials were transferred and no security-group edit occurred.
 
 The email backend uses the pinned SES SDK in `package-lock.json`; the packer
 includes the lockfile and both mail modules. A release must install dependencies
 with `npm ci --omit=dev --ignore-scripts` in its new staged release, not in the
 active tree. The original fresh-only installer is not a live upgrade path.
-The service currently denies EC2 IMDS; instance-profile credentials require a
-separately reviewed, narrow access exception before activation. Never transfer
-the personal administrator keys to the host. UI approval, SES production access
-and a separate rollback-protected live release are still required.
+The reviewed credential path is a new `emberstage-account-ses` EC2-only role
+and profile with only `ses-policy.json`: exact identity and From address,
+`ses:SendEmail` only, no managed policies or static keys. Bind it only to
+`i-0c84a5d8668e47d8b` after exact account/name/IP/SG and empty-profile checks;
+IMDSv2 must require tokens with hop limit1. `ses.conf` is a separate systemd
+drop-in allowing only IPv4 IMDS; the base unit's IPv6 deny remains. A rollback
+removes the association and drop-in, reloads systemd, and restores old code/env
+while preserving the live database. No security-group change is needed.
+The owner approved screen `568b2ff445334d09a5e6637e7a7f18d1` using the actual
+Emberstage logo. A separate rollback-protected email-only live release is still
+required; never deploy concurrent camera changes as part of this cutover.
 
 ## Live ANIMATION_37 release (2026-11-23)
 
