@@ -227,24 +227,24 @@ test('HTTP contract with synthetic streams: auth, claim, code, approval, signali
   assert.equal((await request(`${base}/status`, { headers: auth })).data.phase, 'revoked');
   assert.equal((await request(`${base}/answer`, { headers: pub })).status, 410);
 });
-test('static join page is uncredentialed, strict CSP, no secrets embedded; script safety contract', async () => {
+test('native install page is uncredentialed, forbids browser capture and retires its script', async () => {
   const created = await request('/api/device/camera-rooms', { method: 'POST', body: {}, headers: auth });
   assert.equal(created.status, 200);
   const { id, capability } = created.data.room;
   const page = await request(`/camera/join/${id}`, { headers: { origin: undefined } });
   assert.equal(page.status, 200); assert.equal(page.headers['cache-control'], 'no-store');
   assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
-  assert.equal(page.headers['permissions-policy'], 'camera=(self), microphone=()');
+  assert.equal(page.headers['permissions-policy'], 'camera=(), microphone=()');
   for (const secret of [capability, deviceToken, 'NANGO_SECRET_KEY', 'contribution_key', 'provider_token']) assert.ok(!page.body.includes(secret));
-  assert.match(page.body, /id="start"/); assert.match(page.body, /id="stop"/);
+  assert.match(page.body, /Install APK/); assert.ok(!/<script|<video|id="start"|id="stop"/.test(page.body));
   assert.equal((await request('/camera/join/missing')).status, 404);
-  const script = await request('/camera/camera.js'); assert.equal(script.status, 200);
-  for (const pattern of [/getUserMedia/, /video\/h264/, /redirect: 'error'/, /credentials: 'omit'/, /pagehide/, /track\.stop\(\)/, /history\.replaceState/, /iceServers: \[\]/]) assert.match(script.body, pattern);
+  const script = await request('/camera/camera.js'); assert.equal(script.status, 410);
+  assert.equal(script.data.error, 'CAMERA_WEB_RETIRED');
   assert.ok(!script.body.includes(capability));
   await request(`/api/camera/rooms/${id}/revoke`, { method: 'POST', body: {}, headers: auth });
 });
 
-test('approved phone styling is hash-bound and fonts stay on the camera origin', async () => {
+test('approved app install styling is hash-bound and fonts stay on the camera origin', async () => {
   const f = guestHarness();
   const created = await f.create();
   const page = await f.send(`/camera/join/${created.data.room.id}`);
@@ -255,12 +255,27 @@ test('approved phone styling is hash-bound and fonts stay on the camera origin',
   assert.ok(!page.headers['content-security-policy'].includes('unsafe-inline'));
   assert.match(page.headers['content-security-policy'], /font-src 'self'/);
   assert.ok(!/fonts\.googleapis|fonts\.gstatic/.test(page.body));
-  for (const id of ['facing-rear', 'facing-front', 'status-detail', 'code-group', 'preview-placeholder']) assert.ok(page.body.includes(`id="${id}"`));
+  assert.match(page.headers['content-security-policy'], /script-src 'none'/);
+  assert.match(page.body, /releases\/download\/camera-prototype-v0\.2\/Emberstage-Camera\.apk/);
+  assert.match(page.body, /Open the app and scan Desk QR/);
   const font = await f.send('/camera/inter.ttf');
   assert.equal(font.status, 200); assert.equal(font.headers['content-type'], 'font/ttf');
   assert.deepEqual(font.bodyBytes, readFileSync(new URL('../public/camera-inter.ttf', import.meta.url)));
   const license = await f.send('/camera/inter-license.txt');
   assert.match(license.body, /SIL OPEN FONT LICENSE/);
+});
+
+test('full HTTP handler admits only same-origin guest install assets and returns retired script status', async () => {
+  const headers = { host: 'live.emberstage.live', origin: undefined };
+  const logo = await request('/camera/brand.svg', { headers });
+  assert.equal(logo.status, 200);
+  assert.equal(logo.headers['permissions-policy'], 'camera=(), microphone=()');
+  assert.match(logo.body, /<svg/);
+  assert.equal((await request('/camera/inter.ttf', { headers })).status, 200);
+  const retired = await request('/camera/camera.js', { headers });
+  assert.equal(retired.status, 410);
+  assert.equal(retired.data.error, 'CAMERA_WEB_RETIRED');
+  assert.equal((await request('/camera/brand.svg', { headers: { ...headers, origin: 'https://evil.example' } })).status, 403);
 });
 test('marker-only failures, body limits, absent/cross origins and disabled gate do not leak input', async () => {
   const logs = []; const original = console.error; console.error = (...args) => logs.push(args);

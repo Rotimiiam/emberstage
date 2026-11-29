@@ -4418,8 +4418,10 @@ export async function handleRequest(req, res) {
       if (process.env.CAMERA_ROOMS_ENABLED !== 'true') return json(res, { error: 'CAMERA_DISABLED' }, 503);
       const roomId = /^\/(?:api\/camera\/rooms|camera\/join)\/([^/]+)(?:\/|$)/.exec(pathname)?.[1];
       const room = roomId ? cameraRooms.get(roomId) : undefined;
+      const guestAsset = req.headers.host === 'live.emberstage.live'
+        && ['/camera/camera.js', '/camera/brand.svg', '/camera/inter.ttf', '/camera/inter-license.txt'].includes(pathname);
       if (pathname === '/api/camera/guest-rooms') guestCreateSecurity(req);
-      else if (room?.guest) guestCameraSecurity(req, pathname.startsWith('/camera/') && req.method === 'GET');
+      else if (room?.guest || guestAsset) guestCameraSecurity(req, pathname.startsWith('/camera/') && req.method === 'GET');
       else cameraSecurity(req, config.CAMERA_PUBLIC_ORIGIN, pathname.startsWith('/camera/') && req.method === 'GET', config.APP_BASE_URL);
       if (req.method === 'OPTIONS') return json(res, { error: 'CAMERA_ORIGIN_DENIED' }, 403);
       // Camera endpoints do not authenticate with ambient web-session cookies.
