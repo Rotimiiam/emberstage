@@ -6,7 +6,7 @@ case "${SSH_ORIGINAL_COMMAND:-}" in
     exec /usr/local/sbin/emberstage-nango-backup-stream
     ;;
   restore-check)
-    exec /usr/local/sbin/emberstage-nango-restore-check
+    exec /usr/local/sbin/emberstage-nango-backup-restore-check
     ;;
   *)
     exit 126
