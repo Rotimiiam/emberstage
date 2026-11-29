@@ -88,6 +88,7 @@ class StaticReleaseTests(unittest.TestCase):
             'server/public/app.js': b'js',
             'assets/brand/favicon.svg': b'favicon',
             'assets/brand/emberstage-logo.svg': b'logo',
+            'assets/brand/emberstage-wordmark.svg': b'wordmark',
             'assets/css/emberstage_brand.css': b'brand',
         }
         expected = {name: hashlib.sha256(body).hexdigest() for name, body in contents.items()}
@@ -109,6 +110,7 @@ class StaticReleaseTests(unittest.TestCase):
                 '/app/app.js': 'server/public/app.js',
                 '/assets/brand/favicon.svg': 'assets/brand/favicon.svg',
                 '/assets/brand/emberstage-logo.svg': 'assets/brand/emberstage-logo.svg',
+                '/assets/brand/emberstage-wordmark.svg': 'assets/brand/emberstage-wordmark.svg',
                 '/assets/css/emberstage_brand.css': 'assets/css/emberstage_brand.css',
             }[route]
             return 200, contents[name]
@@ -116,6 +118,11 @@ class StaticReleaseTests(unittest.TestCase):
         functions['fetch'] = fetch
         functions['command'] = lambda _args: None
         functions['health'](expected)
+
+        contents['assets/brand/emberstage-wordmark.svg'] = b'wrong wordmark'
+        with self.assertRaises(AssertionError):
+            functions['health'](expected)
+        contents['assets/brand/emberstage-wordmark.svg'] = b'wordmark'
 
         del auth['emailVerification']
         with self.assertRaises(AssertionError):
