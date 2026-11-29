@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { readFileSync } from 'node:fs';
+import { serialize, deserialize } from 'node:v8';
 import { CameraRooms, cameraSecurity, guestCameraSecurity, installCameraRoutes } from '../src/camera-rooms.js';
 
 process.env.NODE_ENV = 'test';
@@ -32,8 +33,9 @@ function fixture(options) {
 }
 function approved() { const f = fixture(); f.claim = f.store.claim(f.room, fingerprint); f.store.approve(f.room, f.claim); return f; }
 function rejects(fn, marker) { assert.throws(fn, error => error.message === marker); }
-async function request(url, { method = 'GET', body, headers = {}, native = false, peer = '192.0.2.1', handler = handleRequest } = {}) {
-  const req = Readable.from(body === undefined ? [] : [typeof body === 'string' ? body : JSON.stringify(body)]);
+async function request(url, { method = 'GET', body, headers = {}, native = false, peer = '192.0.2.1', handler = handleRequest, beforeBodyRead } = {}) {
+  const chunks = body === undefined ? [] : [typeof body === 'string' ? body : JSON.stringify(body)];
+  const req = Readable.from(beforeBodyRead ? (async function* () { beforeBodyRead(); yield* chunks; })() : chunks);
   req.url = url; req.method = method;
   req.headers = { host: 'camera.example', origin: 'https://camera.example', ...headers };
   req.socket = { encrypted: !native, remoteAddress: peer };
@@ -264,12 +266,12 @@ test('revoked owner device invalidates publisher access immediately', async () =
 });
 
 const liveHeaders = { host: 'live.emberstage.live', origin: 'https://live.emberstage.live' };
-function guestHarness(options) {
+function guestHarness(options, authority = {}) {
   const store = new CameraRooms(options), routes = [];
   installCameraRoutes({ store, config: { CAMERA_PUBLIC_ORIGIN: 'https://camera.example', APP_BASE_URL: 'https://account.example' },
     addRoute: (method, path, handler) => routes.push({ method, regex: new RegExp(`^${path.replace(':id', '([^/]+)')}$`), handler }),
-    authAndAuthorize: () => { throw new Error('Guest must not invoke account/device authentication'); },
-    deviceActive: () => { throw new Error('Guest must not read device/workspace state'); },
+    authAndAuthorize: authority.authAndAuthorize || (() => { throw new Error('Guest must not invoke account/device authentication'); }),
+    deviceActive: authority.deviceActive || (() => { throw new Error('Guest must not read device/workspace state'); }),
     json: (res, data, status = 200, headers = {}) => {
       res.writeHead(status, { 'Content-Type': 'application/json', ...headers }); res.end(JSON.stringify(data));
     } });
@@ -283,6 +285,165 @@ function guestHarness(options) {
   return { store, send, create };
 }
 const publisherCapability = room => new URLSearchParams(new URL(room.join_url).hash.slice(1)).get('capability');
+const snapshot = value => deserialize(serialize(value));
+
+async function renewalFixture(guest, phase = 'approved') {
+  let clock = 0, enabled = true, currentDevice = device;
+  const f = guestHarness({ now: () => clock }, guest ? {} : {
+    authAndAuthorize: (req, res) => {
+      if (req.headers.authorization === auth.authorization) return { type: 'device', device: currentDevice };
+      res.writeHead(401, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ error: 'CAMERA_UNAUTHORIZED' })); return null;
+    },
+    deviceActive: () => enabled,
+  });
+  const send = guest ? f.send : (url, options = {}) => f.send(url, { ...options,
+    headers: { host: 'camera.example', origin: 'https://camera.example', ...options.headers } });
+  const created = await send(guest ? '/api/camera/guest-rooms' : '/api/device/camera-rooms', { method: 'POST', body: {}, headers: guest ? {} : auth });
+  assert.equal(created.status, 200);
+  const room = created.data.room, base = `/api/camera/rooms/${room.id}`;
+  const op = guest ? { authorization: `Bearer ${room.operator_capability}` } : auth;
+  const publisher = { authorization: `Bearer ${guest ? publisherCapability(room) : room.capability}` };
+  let claim;
+  if (phase !== 'waiting') {
+    const result = await send(base + '/claim', { method: 'POST', body: { fingerprint }, headers: publisher });
+    assert.equal(result.status, 200); claim = result.data;
+  }
+  const pub = { ...publisher, 'x-camera-claim': claim?.claim_id };
+  if (!['waiting', 'pending'].includes(phase)) {
+    assert.equal((await send(base + '/approve', { method: 'POST', body: claim, headers: op })).status, 200);
+    if (['offered', 'answered'].includes(phase)) {
+      assert.equal((await send(base + '/offer', { method: 'POST', body: { sdp: sdp(fingerprint) }, headers: pub })).status, 202);
+      const candidate = { candidate: 'candidate:1 1 udp 123 192.0.2.8 9000 typ host', sdpMid: '0', sdpMLineIndex: 0 };
+      for (const headers of [op, pub]) assert.equal((await send(base + '/candidate', { method: 'POST', body: { candidate }, headers })).status, 202);
+    }
+    if (phase === 'answered') assert.equal((await send(base + '/answer', { method: 'POST', body: { sdp: sdp(otherFingerprint) }, headers: op })).status, 202);
+  }
+  return { ...f, send, room, base, op, pub, claim,
+    clock: value => { clock = value; }, disable: () => { enabled = false; },
+    changeDevice: value => { currentDevice = value; },
+    renew: (options = {}) => send(base + '/renew', { method: 'POST', body: {}, headers: op, ...options }),
+    status: () => send(base + '/status', { headers: op }) };
+}
+
+for (const guest of [true, false]) {
+  const kind = guest ? 'guest operator' : 'durable device';
+  test(`${kind} first renewal converts 290s and 10s invites in every approved phase without identity/signaling mutation`, async () => {
+    for (const phase of ['approved', 'offered', 'answered']) for (const remaining of [290000, 10000]) {
+      const f = await renewalFixture(guest, phase), state = f.store.get(f.room.id);
+      assert.equal(state.active, false);
+      assert.deepEqual((await f.status()).data, { phase, expires_at: f.room.expires_at,
+        claim_id: f.claim.claim_id, code: f.claim.code, fingerprint });
+      const originalClaim = state.claim, originalCandidates = state.candidates;
+      const before = snapshot(state);
+      const clock = 300000 - remaining; f.clock(clock);
+      const renewed = await f.renew();
+      assert.equal(renewed.status, 200); assert.equal(renewed.headers['cache-control'], 'no-store');
+      assert.deepEqual(renewed.data, { ok: true, expires_at: new Date(clock + 60000).toISOString(), active: true });
+      assert.deepEqual(state, { ...before, active: true, deadline: clock + 60000 });
+      assert.equal(state.claim, originalClaim); assert.equal(state.candidates, originalCandidates);
+      const status = await f.status();
+      assert.deepEqual(status.data, { phase, expires_at: renewed.data.expires_at, active: true,
+        claim_id: f.claim.claim_id, code: f.claim.code, fingerprint });
+    }
+  });
+  test(`${kind} active renewals are no-write above 30s and reset to now+60s without stacking`, async () => {
+    const f = await renewalFixture(guest); f.clock(10000);
+    const first = await f.renew(), state = f.store.get(f.room.id);
+    // Setters prove even identical-value writes are absent on the no-write path.
+    for (const key of ['deadline', 'active']) {
+      const value = state[key]; Object.defineProperty(state, key, { configurable: true, enumerable: true,
+        get: () => value, set: () => assert.fail(`duplicate wrote ${key}`) });
+    }
+    for (const clock of [10000, 20000, 39999]) {
+      f.clock(clock); assert.deepEqual((await f.renew()).data, first.data);
+    }
+    Object.defineProperty(state, 'deadline', { value: 70000, writable: true, enumerable: true, configurable: true });
+    Object.defineProperty(state, 'active', { value: true, writable: true, enumerable: true, configurable: true });
+    for (const clock of [40000, 99000]) {
+      f.clock(clock); const result = await f.renew();
+      assert.equal(result.status, 200); assert.equal(Date.parse(result.data.expires_at), clock + 60000);
+      assert.deepEqual((await f.renew()).data, result.data);
+    }
+  });
+  test(`${kind} waiting/pending renewal is denied and retains the five-minute invite`, async () => {
+    for (const phase of ['waiting', 'pending']) {
+      const f = await renewalFixture(guest, phase), before = snapshot(f.store.get(f.room.id));
+      f.clock(290000); const denied = await f.renew();
+      assert.equal(denied.status, 409); assert.deepEqual(denied.data, { error: 'CAMERA_NOT_APPROVED' });
+      assert.deepEqual(f.store.get(f.room.id), before); assert.equal((await f.status()).data.active, undefined);
+      f.clock(300000); assert.equal((await f.status()).status, 404);
+    }
+  });
+  test(`${kind} renewal rejects invalid JSON, origins, hosts, untrusted TLS and disabled gate without mutation`, async () => {
+    const f = await renewalFixture(guest), before = snapshot(f.store.get(f.room.id));
+    for (const body of [undefined, '', ' ', 'null', '[]', 'true', '1', '{bad', { claim_id: f.claim.claim_id }, { active: true }]) {
+      const result = await f.renew({ body }); assert.equal(result.status, 400); assert.deepEqual(result.data, { error: 'CAMERA_BODY_INVALID' });
+    }
+    for (const origin of [undefined, 'null', '', 'https://evil.example']) {
+      const result = await f.renew({ headers: { ...f.op, origin, 'sec-fetch-site': 'same-origin' } });
+      assert.equal(result.status, 403); assert.deepEqual(result.data, { error: 'CAMERA_ORIGIN_DENIED' });
+    }
+    for (const options of [{ headers: { ...f.op, host: 'evil.example' } },
+      { native: true, headers: { ...f.op, 'x-forwarded-proto': 'https' } }]) {
+      const result = await f.renew(options); assert.equal(result.status, 403); assert.deepEqual(result.data, { error: 'CAMERA_HTTPS_REQUIRED' });
+    }
+    process.env.CAMERA_ROOMS_ENABLED = 'false';
+    try { assert.deepEqual((await f.renew()).data, { error: 'CAMERA_DISABLED' }); }
+    finally { process.env.CAMERA_ROOMS_ENABLED = 'true'; }
+    assert.deepEqual(f.store.get(f.room.id), before);
+  });
+  test(`${kind} publisher, cookies and unrelated authority cannot renew`, async () => {
+    const f = await renewalFixture(guest), before = snapshot(f.store.get(f.room.id));
+    for (const headers of [f.pub, { authorization: f.pub.authorization }, {}, { cookie: 'session=synthetic' },
+      { authorization: 'Bearer synthetic-unrelated-capability', cookie: 'session=synthetic' },
+      ...(guest ? [auth, { ...auth, cookie: 'session=synthetic' }] : [])]) {
+      const denied = await f.renew({ headers }); assert.equal(denied.status, 401);
+    }
+    if (!guest) {
+      for (const wrong of [{ ...device, id: 'other' }, { ...device, workspace_id: 'other' }, { ...device, status: 'revoked' }]) {
+        f.changeDevice(wrong); assert.equal((await f.renew()).status, 403);
+      }
+      f.changeDevice(device);
+    }
+    assert.deepEqual(f.store.get(f.room.id), before);
+  });
+  test(`${kind} active orphan expires at 60s and expiry/revoke never revive retained rooms`, async () => {
+    const f = await renewalFixture(guest); f.clock(10000); await f.renew();
+    const state = f.store.get(f.room.id); f.clock(69999); assert.equal((await f.status()).status, 200);
+    f.clock(70000);
+    for (const url of ['/renew', '/status', '/offer', '/candidates']) {
+      const result = url === '/renew' ? await f.renew() : await f.send(f.base + url, { headers: f.op });
+      assert.equal(result.status, 404);
+    }
+    assert.equal(f.store.rooms.size, 0); rejects(() => f.store.renew(state), 'CAMERA_ROOM_UNAVAILABLE');
+    const revoked = await renewalFixture(guest); await revoked.renew();
+    const old = revoked.store.get(revoked.room.id);
+    assert.equal((await revoked.send(revoked.base + '/revoke', { method: 'POST', body: {}, headers: revoked.op })).status, 200);
+    assert.equal((await revoked.renew()).status, guest ? 404 : 409);
+    rejects(() => revoked.store.renew(old), guest ? 'CAMERA_ROOM_UNAVAILABLE' : 'CAMERA_NOT_APPROVED');
+    if (!guest) assert.equal((await revoked.status()).data.active, undefined);
+    const expired = await renewalFixture(guest); expired.clock(300000); assert.equal((await expired.renew()).status, 404);
+  });
+  test(`${kind} renewal requires the live claim/fingerprint and rechecks expiry/revocation after body reads`, async () => {
+    for (const corrupt of [state => { state.claim = null; }, state => { state.claim.id = 'stale'; },
+      state => { state.claim.fingerprint = 'invalid'; }]) {
+      const f = await renewalFixture(guest), state = f.store.get(f.room.id); corrupt(state);
+      const before = snapshot(state); assert.equal((await f.renew()).status, 409); assert.deepEqual(state, before);
+    }
+    for (const revoked of [false, true]) {
+      const f = await renewalFixture(guest), state = f.store.get(f.room.id);
+      const result = await f.renew({ beforeBodyRead: () => revoked ? f.store.revoke(state) : f.clock(300000) });
+      assert.equal(result.status, revoked && !guest ? 409 : 404); assert.equal(state.active, false);
+    }
+    if (!guest) {
+      for (const revoke of [f => f.disable(), f => f.changeDevice({ ...device, status: 'revoked' })]) {
+        const f = await renewalFixture(false), result = await f.renew({ beforeBodyRead: () => revoke(f) });
+        assert.ok([403, 404].includes(result.status)); assert.equal(f.store.get(f.room.id).active, false);
+      }
+    }
+  });
+}
 
 test('guest creation has exactly two independent 256-bit capabilities, hashes only, no identity', async () => {
   const { store, create } = guestHarness({ now: () => 1000 });

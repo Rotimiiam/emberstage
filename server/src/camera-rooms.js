@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import net from 'node:net';
 
 const TTL = 5 * 60 * 1000;
+const ACTIVE_TTL = 60 * 1000;
+const RENEW_WINDOW = 30 * 1000;
 const GUEST_ORIGIN = 'https://live.emberstage.live';
 const fingerprintPattern = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/;
 const digest = value => crypto.createHash('sha256').update(value).digest();
@@ -83,7 +85,7 @@ export class CameraRooms {
     this.guestLimit(req);
     const id = token(), operator = token(), publisher = token(), deadline = this.now() + TTL;
     this.rooms.set(id, { id, guest: true, operatorHash: digest(operator), capabilityHash: digest(publisher), deadline,
-      phase: 'waiting', claim: null, offer: null, answer: null, embeddedCandidates: { device: 0, publisher: 0 }, ignoredCandidates: { device: 0, publisher: 0 }, candidates: { device: [], publisher: [] } });
+      active: false, phase: 'waiting', claim: null, offer: null, answer: null, embeddedCandidates: { device: 0, publisher: 0 }, ignoredCandidates: { device: 0, publisher: 0 }, candidates: { device: [], publisher: [] } });
     return { room: { id, join_url: `${GUEST_ORIGIN}/camera/join/${id}#capability=${publisher}`,
       expires_at: new Date(deadline).toISOString(), operator_capability: operator } };
   }
@@ -94,7 +96,7 @@ export class CameraRooms {
     if ([...this.rooms.values()].some(r => r.deviceId === device.id && r.phase !== 'revoked')) fail('CAMERA_ROOM_EXISTS', 409);
     const id = token(), capability = token(), deadline = this.now() + TTL;
     this.rooms.set(id, { id, deviceId: device.id, workspaceId: device.workspace_id, capabilityHash: digest(capability), deadline,
-      phase: 'waiting', claim: null, offer: null, answer: null, embeddedCandidates: { device: 0, publisher: 0 }, ignoredCandidates: { device: 0, publisher: 0 }, candidates: { device: [], publisher: [] } });
+      active: false, phase: 'waiting', claim: null, offer: null, answer: null, embeddedCandidates: { device: 0, publisher: 0 }, ignoredCandidates: { device: 0, publisher: 0 }, candidates: { device: [], publisher: [] } });
     return { room: { id, join_url: `${origin}/camera/join/${id}#capability=${capability}`, expires_at: new Date(deadline).toISOString(), capability } };
   }
   get(id) { this.sweep(); const room = this.rooms.get(id); if (!room || (room.guest && room.phase === 'revoked')) fail('CAMERA_ROOM_UNAVAILABLE', 404); return room; }
@@ -127,6 +129,21 @@ export class CameraRooms {
     this.live(room);
     if (room.phase !== 'pending' || !room.claim || body.claim_id !== room.claim.id || body.fingerprint !== room.claim.fingerprint) fail('CAMERA_APPROVAL_MISMATCH', 409);
     room.phase = 'approved'; return { ok: true };
+  }
+  renew(room) {
+    this.live(room);
+    if (!['approved', 'offered', 'answered'].includes(room.phase) || !room.claim ||
+        !equal(room.claim.id, room.claim.idHash) || !fingerprintPattern.test(room.claim.fingerprint)) fail('CAMERA_NOT_APPROVED', 409);
+    const now = this.now(), remaining = room.deadline - now;
+    if (remaining <= 0) fail('CAMERA_ROOM_UNAVAILABLE', 404);
+    if (!room.active && remaining > TTL) fail('CAMERA_NOT_APPROVED', 409);
+    // First renewal converts the invite even when it has more than 30s left.
+    // Later renewals never stack time or write while outside the renewal window.
+    if (!room.active || remaining <= RENEW_WINDOW) {
+      room.deadline = now + ACTIVE_TTL;
+      room.active = true;
+    }
+    return { ok: true, expires_at: new Date(room.deadline).toISOString(), active: true };
   }
   signal(room, side, kind, body) {
     this.live(room);
@@ -180,6 +197,7 @@ export class CameraRooms {
   status(room, side) {
     this.live(room);
     return { phase: room.phase, expires_at: new Date(room.deadline).toISOString(),
+      ...(room.active && room.phase !== 'revoked' ? { active: true } : {}),
       ...(side === 'device' && room.claim && room.phase !== 'revoked' ? { claim_id: room.claim.id, code: room.claim.code, fingerprint: room.claim.fingerprint } : {}) };
   }
   revoke(room) { this.live(room); room.phase = 'revoked'; room.claim = null; room.offer = room.answer = null; room.candidates = { device: [], publisher: [] }; return { ok: true }; }
@@ -268,10 +286,10 @@ export function installCameraRoutes({ addRoute, authAndAuthorize, json, config, 
         let size = 0; const chunks = [];
         for await (const chunk of req) { size += Buffer.byteLength(chunk); if (size > 48 * 1024) fail('CAMERA_BODY_LIMIT', 413); chunks.push(Buffer.from(chunk)); }
         const raw = Buffer.concat(chunks).toString();
-        if (action === 'guest-create' && !raw.trim()) fail('CAMERA_BODY_INVALID');
+        if (['guest-create', 'renew'].includes(action) && !raw.trim()) fail('CAMERA_BODY_INVALID');
         try { body = JSON.parse(raw || '{}'); } catch { fail('CAMERA_BODY_INVALID'); }
         if (!body || typeof body !== 'object' || Array.isArray(body)) fail('CAMERA_BODY_INVALID');
-        if (action === 'guest-create' && Object.keys(body).length) fail('CAMERA_BODY_INVALID');
+        if (['guest-create', 'renew'].includes(action) && Object.keys(body).length) fail('CAMERA_BODY_INVALID');
       }
       // Body reads yield: expiry, device revocation and bearer expiry must be
       // checked again immediately before synchronous state changes.
@@ -300,6 +318,7 @@ export function installCameraRoutes({ addRoute, authAndAuthorize, json, config, 
       let data, status = 200;
       if (action === 'claim') data = store.claim(room, body.fingerprint);
       else if (action === 'approve') data = store.approve(room, body);
+      else if (action === 'renew') data = store.renew(room);
       else if (action === 'revoke') data = store.revoke(room);
       else if (action === 'status') data = store.status(room, actor);
       else if (action === 'candidates') data = store.candidates(room, actor, new URL(req.url, origin).searchParams.get('from') ?? '0');
@@ -321,6 +340,6 @@ export function installCameraRoutes({ addRoute, authAndAuthorize, json, config, 
   route('GET', '/camera/inter-license.txt', 'public', 'font-license', true);
   for (const [method, action, side] of [['POST','claim','publisher'], ['POST','approve','device'], ['POST','offer','publisher'],
     ['GET','offer','device'], ['POST','answer','device'], ['GET','answer','publisher'], ['POST','candidate','both'],
-    ['GET','candidates','both'], ['POST','revoke','device'], ['GET','status','both']]) route(method, `/api/camera/rooms/:id/${action}`, side, action);
+    ['GET','candidates','both'], ['POST','renew','device'], ['POST','revoke','device'], ['GET','status','both']]) route(method, `/api/camera/rooms/:id/${action}`, side, action);
   return store;
 }
