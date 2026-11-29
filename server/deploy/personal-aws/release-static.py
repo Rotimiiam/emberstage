@@ -12,9 +12,10 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.error
 import urllib.request
 
-OLD = 'ec82503100eca6fc37926a6f421dd2e424ae0c9eb554f718aa218fb84be7dab4'
+OLD = '9b02de7f7ccdd7167a206e2f6d223abf7c51f0786fdc8ebea5021c3349935013'
 INSTANCE = 'i-0c84a5d8668e47d8b'
 ORIGIN = 'https://account.emberstage.live'
 ALLOWED = {'server/public/app.html', 'server/public/app.css', 'server/public/app.js',
@@ -22,6 +23,7 @@ ALLOWED = {'server/public/app.html', 'server/public/app.css', 'server/public/app
            'assets/css/emberstage_brand.css'}
 PROTECTED = ['/etc/emberstage/runtime.env', '/etc/nginx/nginx.conf',
              '/etc/nginx/emberstage-tls.conf', '/etc/systemd/system/emberstage.service',
+             '/etc/systemd/system/emberstage.service.d/ses.conf',
              '/etc/systemd/system/emberstage-backup.service',
              '/etc/systemd/system/emberstage-backup.timer']
 
@@ -54,7 +56,7 @@ def manifest(data):
         p = Path(n)
         assert not p.is_absolute() and '..' not in p.parts
         result[n] = h
-    assert len(result) == 23
+    assert len(result) == 25
     return result
 
 
@@ -75,7 +77,7 @@ def health(expected):
         try:
             status, _ = fetch('http://127.0.0.1:3000/api/auth/config')
             ready = status == 200
-        except Exception:
+        except (OSError, urllib.error.URLError):
             pass
         if ready:
             break
@@ -85,6 +87,9 @@ def health(expected):
     status, body = fetch(ORIGIN + '/api/auth/config')
     auth = json.loads(body)
     assert status == 200 and not auth['google']['enabled'] and not auth['auth0']['enabled']
+    email_verification = auth.get('emailVerification')
+    assert isinstance(email_verification, dict)
+    assert email_verification.get('required') is True and email_verification.get('available') is True
     status, body = fetch(ORIGIN + '/api/billing/plan')
     billing = json.loads(body)
     assert status == 200 and not billing['checkoutAvailable'] and billing['mode'] == 'unconfigured'
@@ -153,7 +158,7 @@ try:
     assert digest(bundle.read_bytes()) == new
     with tarfile.open(bundle) as archive:
         members = archive.getmembers()
-        assert len(members) == 24 and len({m.name for m in members}) == 24
+        assert len(members) == 26 and len({m.name for m in members}) == 26
         assert all(m.isfile() and m.size < 4 * 1024 * 1024 for m in members)
         new_manifest = manifest(archive.extractfile('SHA256SUMS').read())
         assert set(new_manifest) == set(old_manifest)
