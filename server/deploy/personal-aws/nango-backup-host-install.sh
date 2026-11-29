@@ -56,18 +56,6 @@ PY
 [[ "$ROLE_NAME" == "$ROLE" && "$PUBLIC_IP" == "$AWS_PUBLIC_IP" ]]
 unset TOKEN IDENTITY ROLE_NAME PUBLIC_IP
 
-if ! command -v aws >/dev/null 2>&1; then
-  apt-get update -qq >/dev/null
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq awscli >/dev/null
-fi
-command -v ssh-keygen >/dev/null
-command -v ssh-keyscan >/dev/null
-command -v flock >/dev/null
-
-APP_ENV_HASH=$(sha256sum /etc/emberstage/runtime.env | awk '{print $1}')
-APP_UNIT_HASH=$(sha256sum /etc/systemd/system/emberstage.service | awk '{print $1}')
-APP_IMDS_DROPIN_HASH=$(sha256sum /etc/systemd/system/emberstage.service.d/ses.conf | awk '{print $1}')
-
 if ! id "$BACKUP_USER" >/dev/null 2>&1; then
   useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$BACKUP_USER"
 fi
@@ -90,6 +78,18 @@ if [[ "$MODE" == prepare ]]; then
 fi
 
 [[ "$EXPECTED_FINGERPRINT" =~ ^SHA256:[A-Za-z0-9+/=]+$ ]] || { usage; exit 2; }
+
+if ! command -v aws >/dev/null 2>&1; then
+  apt-get update -qq >/dev/null
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq awscli >/dev/null
+fi
+command -v ssh-keygen >/dev/null
+command -v ssh-keyscan >/dev/null
+command -v flock >/dev/null
+
+APP_ENV_HASH=$(sha256sum /etc/emberstage/runtime.env | awk '{print $1}')
+APP_UNIT_HASH=$(sha256sum /etc/systemd/system/emberstage.service | awk '{print $1}')
+APP_IMDS_DROPIN_HASH=$(sha256sum /etc/systemd/system/emberstage.service.d/ses.conf | awk '{print $1}')
 
 SCAN=$(mktemp)
 trap 'rm -f -- "$SCAN"' EXIT
