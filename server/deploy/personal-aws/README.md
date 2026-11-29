@@ -34,6 +34,16 @@ The owner approved screen `568b2ff445334d09a5e6637e7a7f18d1` using the actual
 Emberstage logo. A separate rollback-protected email-only live release is still
 required; never deploy concurrent camera changes as part of this cutover.
 
+`release-email.py` is a one-host transaction bound to the verified `c377bb19`
+release. `--execute PAYLOAD_FILE PAYLOAD_SHA256` guest-builds the allowlisted
+overlay and returns `PREPARED_CUTOVER_VERIFY_REQUIRED`, not final acceptance.
+After headed UI and a bounded SES send check, use
+`--finalize PAYLOAD_SHA256 NEW_RELEASE_SHA256`. `--rollback` accepts interrupted
+armed phases but stops writers first and refuses old-code restart if any new
+account is still unconfirmed or its state is unreadable. It never restores an
+older database. The outer operator owns exact profile detachment on rollback or
+block. The transaction's 23 synthetic safety tests passed before activation.
+
 ## Live ANIMATION_37 release (2026-11-23)
 
 Current release: `eb562d6c51dfabc39dbc07ed1c1082fbec2e57796d45a161e4d6a68a311dc542`.
