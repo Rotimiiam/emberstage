@@ -34,7 +34,7 @@ The owner approved screen `568b2ff445334d09a5e6637e7a7f18d1` using the actual
 Emberstage logo. A separate rollback-protected email-only live release is still
 required; never deploy concurrent camera changes as part of this cutover.
 
-`release-email.py` is a one-host transaction bound to the verified `c377bb19`
+`release-email.py` is a one-host transaction bound to the verified `9b02de7f`
 release. `--execute PAYLOAD_FILE PAYLOAD_SHA256` guest-builds the allowlisted
 overlay and returns `PREPARED_CUTOVER_VERIFY_REQUIRED`, not final acceptance.
 After headed UI and a bounded SES send check, use
