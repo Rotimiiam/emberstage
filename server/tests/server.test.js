@@ -12,6 +12,7 @@ process.env.PAYSTACK_PLAN_CODE = 'PLN_emberstage_test';
 process.env.PAYSTACK_PLAN_AMOUNT = '300000';
 process.env.PAYSTACK_CURRENCY = 'NGN';
 process.env.APP_BASE_URL = 'http://127.0.0.1:3000';
+process.env.SES_FROM_EMAIL = 'verified@example.com';
 process.env.FAKE_WORKERS = 'true';
 
 // Dynamically import to ensure environment variables are evaluated correctly at import time
@@ -20,6 +21,7 @@ const { initDatabase, db, queryOne, queryAll } = await import('../src/db.js');
 const { config } = await import('../src/config.js');
 const { nangoClient } = await import('../src/nango-client.js');
 const cryptoUtils = await import('../src/crypto-utils.js');
+const { registerVerified } = await import('./verification-fixture.js');
 
 // Re-initialize database in-memory for testing
 initDatabase();
@@ -173,7 +175,7 @@ test('1. Product Auth (Register, Login, CSRF protection)', async () => {
   const workspaceName = 'TestWorkspace';
 
   // Test Web registration
-  const regRes = await fetch(`${baseUrl}/api/auth/register`, {
+  const regRes = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password, workspaceName })
@@ -201,7 +203,7 @@ test('1. Product Auth (Register, Login, CSRF protection)', async () => {
   ]);
 
   // Test duplicate registration rejection
-  const dupRes = await fetch(`${baseUrl}/api/auth/register`, {
+  const dupRes = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password, workspaceName })
@@ -264,7 +266,7 @@ test('1. Product Auth (Register, Login, CSRF protection)', async () => {
 test('2. Tenant Isolation', async () => {
   // Register Tenant A
   const emailA = `tenantA_${Math.random()}@example.com`;
-  const resA = await fetch(`${baseUrl}/api/auth/register`, {
+  const resA = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: emailA, password: 'Password123!', workspaceName: 'WorkspaceA' })
@@ -274,7 +276,7 @@ test('2. Tenant Isolation', async () => {
 
   // Register Tenant B
   const emailB = `tenantB_${Math.random()}@example.com`;
-  const resB = await fetch(`${baseUrl}/api/auth/register`, {
+  const resB = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: emailB, password: 'Password123!', workspaceName: 'WorkspaceB' })
@@ -296,7 +298,7 @@ test('2. Tenant Isolation', async () => {
 test('3. Workspace Role Denials', async () => {
   // Register Workspace with Owner
   const ownerEmail = `owner_${Math.random()}@example.com`;
-  const oRes = await fetch(`${baseUrl}/api/auth/register`, {
+  const oRes = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: ownerEmail, password: 'Password123!', workspaceName: 'RoleTestWorkspace' })
@@ -395,7 +397,7 @@ test('3. Workspace Role Denials', async () => {
 test('4. Link Code Replay and Consuming', async () => {
   // Register
   const email = `lc_${Math.random()}@example.com`;
-  const reg = await fetch(`${baseUrl}/api/auth/register`, {
+  const reg = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password: 'Password123!', workspaceName: 'LinkCodeWorkspace' })
@@ -442,7 +444,7 @@ test('4. Link Code Replay and Consuming', async () => {
 test('5. Refresh Token Rotation and Replay Protection', async () => {
   // Pair device and obtain refresh token
   const email = `rt_${Math.random()}@example.com`;
-  const reg = await fetch(`${baseUrl}/api/auth/register`, {
+  const reg = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password: 'Password123!', workspaceName: 'RotationWorkspace' })
@@ -497,7 +499,7 @@ test('5. Refresh Token Rotation and Replay Protection', async () => {
 
 test('6. Revoked Device rejection', async () => {
   const email = `rev_${Math.random()}@example.com`;
-  const reg = await fetch(`${baseUrl}/api/auth/register`, {
+  const reg = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password: 'Password123!', workspaceName: 'RevokedDeviceWorkspace' })
@@ -556,7 +558,7 @@ test('6. Revoked Device rejection', async () => {
 
 test('7. Entitlement Limits (Devices & Expiry)', async () => {
   const email = `ent_${Math.random()}@example.com`;
-  const reg = await fetch(`${baseUrl}/api/auth/register`, {
+  const reg = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password: 'Password123!', workspaceName: 'EntitlementsWorkspace' })
@@ -615,7 +617,7 @@ test('7. Entitlement Limits (Devices & Expiry)', async () => {
 
 test('8. Max Destinations Limit', async () => {
   const email = `dest_${Math.random()}@example.com`;
-  const reg = await fetch(`${baseUrl}/api/auth/register`, {
+  const reg = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password: 'Password123!', workspaceName: 'DestinationsWorkspace' })
@@ -684,7 +686,7 @@ test('8. Max Destinations Limit', async () => {
 
 test('9. Usage Counters Tracking', async () => {
   const email = `usage_${Math.random()}@example.com`;
-  const reg = await fetch(`${baseUrl}/api/auth/register`, {
+  const reg = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password: 'Password123!', workspaceName: 'UsageWorkspace' })
@@ -762,7 +764,7 @@ test('10. Signed Webhook Rejection', async () => {
 
 test('10b. Paystack checkout initialization and hosted subscription management', async () => {
   const email = `paystack_${Math.random()}@example.com`;
-  const reg = await fetch(`${baseUrl}/api/auth/register`, {
+  const reg = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password: 'Password123!', workspaceName: 'PaystackWorkspace' })
@@ -834,7 +836,7 @@ test('10b. Paystack checkout initialization and hosted subscription management',
 
 test('10c. Direct Twitch OAuth connects with encrypted credentials and discovered targets', async () => {
   const email = `twitch_${Math.random()}@example.com`;
-  const reg = await fetch(`${baseUrl}/api/auth/register`, {
+  const reg = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password: 'Password123!', workspaceName: 'TwitchWorkspace' })
@@ -911,7 +913,7 @@ test('10c. Direct Twitch OAuth connects with encrypted credentials and discovere
 test('11. Security and Edge Cases (Subscription Denial, Cross-provider State Rejection, Webhook Replay, No Plaintext Tokens, Persistence Config)', async () => {
   // 1. Subscription denial
   const email = `sec_test_${Math.random()}@example.com`;
-  const reg = await fetch(`${baseUrl}/api/auth/register`, {
+  const reg = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password: 'Password123!', workspaceName: 'SecurityWorkspace' })
@@ -1285,7 +1287,7 @@ test('13. Google OpenID Connect (OIDC) Authentication, Registration, and Host Bi
 
   // 4. Callback - Prevent auto-linking existing email accounts
   // First, create a standard email/password user who does not have google linked
-  const regRes = await fetch(`${baseUrl}/api/auth/register`, {
+  const regRes = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -1482,7 +1484,7 @@ test('13. Google OpenID Connect (OIDC) Authentication, Registration, and Host Bi
 
   // Reset environmental configurations to default safe state
   process.env.NODE_ENV = 'test';
-  process.env.APP_BASE_URL = '';
+  process.env.APP_BASE_URL = 'http://127.0.0.1:3000';
   process.env.ENCRYPTION_SECRET = 'test-secret-key-must-be-long-and-secure-32-bytes!';
 });
 
@@ -1592,7 +1594,7 @@ test('13b. Auth0 OpenID Connect (OIDC) Authentication, Registration, and Refusal
 
   // 4. Callback - Prevent auto-linking existing email accounts (Email Collision Refusal)
   // Register a new password user first
-  const regRes = await fetch(`${baseUrl}/api/auth/register`, {
+  const regRes = await registerVerified(baseUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

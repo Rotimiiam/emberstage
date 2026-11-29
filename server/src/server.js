@@ -10,6 +10,8 @@ import { workerManager, createFacebookSnapshot, readFacebookSnapshot } from './w
 import { nangoClient } from './nango-client.js';
 import { installCameraRoutes, cameraPath, cameraSecurity, guestCameraSecurity, guestCreateSecurity, cameraError } from './camera-rooms.js';
 import { installDeviceSummary } from './device-summary.js';
+import { normalizeEmail, verificationAvailable } from './ses-mailer.js';
+import { authUser, reserveVerification, sendVerification, consumeVerification } from './email-verification.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
@@ -273,6 +275,7 @@ function setSecurityHeaders(res, extraHeaders = {}) {
 }
 
 function json(res, data, statusCode = 200, headers = {}) {
+  if (res.authRoute) headers = { ...headers, 'Cache-Control': 'no-store' };
   if (res.publishRoute) {
     headers = { ...headers, 'Cache-Control': 'no-store' };
     if (data.error && !/^[A-Z][A-Z_]+$/.test(data.error)) {
@@ -370,9 +373,16 @@ function authAndAuthorize(req, res, route) {
       return null;
     }
 
-    const user = db.queryOne('SELECT id, email FROM users WHERE id = ?', [session.user_id]);
+    const user = db.queryOne('SELECT id, email, email_verification_required, email_verified_at FROM users WHERE id = ?', [session.user_id]);
     if (!user) {
       json(res, { error: 'Unauthorized: User not found' }, 401);
+      return null;
+    }
+
+    const pendingAllowed = ['/api/auth/me', '/api/auth/logout', '/api/auth/resend-verification', '/api/auth/verify-email'];
+    if (user.email_verification_required === 1 && !user.email_verified_at &&
+        !pendingAllowed.includes(new URL(req.url, 'http://localhost').pathname)) {
+      json(res, { error: 'EMAIL_VERIFICATION_REQUIRED' }, 403);
       return null;
     }
 
@@ -410,13 +420,19 @@ const cameraRooms = installCameraRoutes({ addRoute, authAndAuthorize, json, conf
 addRoute('POST', '/api/auth/register', async (req, res) => {
   try {
     const bodyText = await readBody(req);
-    const { email, password, workspaceName } = JSON.parse(bodyText);
+    const payload = JSON.parse(bodyText);
+    const email = normalizeEmail(payload.email);
+    const password = payload.password;
+    const workspaceName = typeof payload.workspaceName === 'string' ? payload.workspaceName.trim() : '';
 
-    if (!email || !password || !workspaceName) {
+    if (!email || typeof password !== 'string' || password.length < 8 || password.length > 1024 ||
+        !workspaceName || workspaceName.length > 128) {
       return json(res, { error: 'Missing required fields: email, password, workspaceName' }, 400);
     }
 
-    const existing = db.queryOne('SELECT id FROM users WHERE email = ?', [email]);
+    if (!verificationAvailable()) return json(res, { error: 'VERIFICATION_EMAIL_UNAVAILABLE' }, 503);
+
+    const existing = db.queryOne('SELECT id FROM users WHERE email = ? COLLATE NOCASE', [email]);
     if (existing) {
       return json(res, { error: 'Email already registered' }, 400);
     }
@@ -431,9 +447,10 @@ addRoute('POST', '/api/auth/register', async (req, res) => {
     const csrfSecret = cryptoUtils.generateRandomToken(32);
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(); // 24 hours
 
+    let token;
     db.transaction(() => {
       // Create User, Workspace, Membership inside a simple atomic transaction
-      db.run('INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)', [
+      db.db.run('INSERT INTO users (id, email, password_hash, created_at, email_verification_required) VALUES (?, ?, ?, ?, 1)', [
         userId,
         email,
         passwordHash,
@@ -457,6 +474,8 @@ addRoute('POST', '/api/auth/register', async (req, res) => {
         expiresAt
       ]);
 
+      token = reserveVerification(userId);
+
       db.logAudit({
         workspaceId,
         userId,
@@ -464,6 +483,8 @@ addRoute('POST', '/api/auth/register', async (req, res) => {
         details: { email, workspaceName }
       });
     });
+
+    const verificationEmailSent = await sendVerification(email, token);
 
     const secureFlag = config.IS_PROD ? '; Secure' : '';
     const setCookies = [
@@ -474,10 +495,13 @@ addRoute('POST', '/api/auth/register', async (req, res) => {
     res.setHeader('Set-Cookie', setCookies);
     return json(res, {
       success: true,
-      user: { id: userId, email },
+      verificationEmailSent,
+      ...(!verificationEmailSent ? { message: 'VERIFICATION_EMAIL_SEND_FAILED' } : {}),
+      user: authUser({ id: userId, email, email_verification_required: 1 }),
       workspace: { id: workspaceId, name: workspaceName }
     }, 201);
   } catch (err) {
+    if (err.message === 'VERIFICATION_EMAIL_RATE_LIMITED') return json(res, { error: err.message }, 429);
     return json(res, { error: 'Invalid payload or server error' }, 400);
   }
 }, null, false);
@@ -492,13 +516,17 @@ addRoute('POST', '/api/auth/login', async (req, res) => {
 
   try {
     const bodyText = await readBody(req);
-    const { email, password } = JSON.parse(bodyText);
+    const payload = JSON.parse(bodyText);
+    const email = normalizeEmail(payload.email);
+    const password = payload.password;
 
-    if (!email || !password) {
+    if (!email || typeof password !== 'string' || !password.length || password.length > 1024) {
       return json(res, { error: 'Missing email or password' }, 400);
     }
 
-    const user = db.queryOne('SELECT * FROM users WHERE email = ?', [email]);
+    // Preserve historical mixed-case addresses; ambiguous legacy collisions deny.
+    const matches = db.queryAll('SELECT * FROM users WHERE email = ? COLLATE NOCASE LIMIT 2', [email]);
+    const user = matches.length === 1 ? matches[0] : null;
     if (!user || !cryptoUtils.verifyPassword(password, user.password_hash)) {
       return json(res, { error: 'Invalid email or password' }, 401);
     }
@@ -533,7 +561,7 @@ addRoute('POST', '/api/auth/login', async (req, res) => {
     ];
 
     res.setHeader('Set-Cookie', setCookies);
-    return json(res, { success: true, user: { id: user.id, email } });
+    return json(res, { success: true, user: authUser(user) });
   } catch (err) {
     return json(res, { error: 'Invalid payload or server error' }, 400);
   }
@@ -569,13 +597,14 @@ addRoute('GET', '/api/auth/me', (req, res) => {
   }
   const memberships = db.queryAll('SELECT workspace_id, role FROM memberships WHERE user_id = ?', [ctx.user.id]);
   const linkedGoogle = db.queryOne('SELECT email FROM google_identities WHERE user_id = ?', [ctx.user.id]);
-  return json(res, { success: true, user: ctx.user, memberships, linkedGoogleEmail: linkedGoogle ? linkedGoogle.email : null });
+  return json(res, { success: true, user: authUser(ctx.user), memberships, linkedGoogleEmail: linkedGoogle ? linkedGoogle.email : null });
 }, null, true);
 
 // 4b. Auth: Google OIDC Configurations
 addRoute('GET', '/api/auth/config', (req, res) => {
   const normDomain = getNormalizedAuth0Domain();
   return json(res, {
+    emailVerification: { required: true, available: verificationAvailable() },
     google: {
       enabled: !!(config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET && config.GOOGLE_REDIRECT_URI),
       client_id: config.GOOGLE_CLIENT_ID
@@ -585,6 +614,37 @@ addRoute('GET', '/api/auth/config', (req, res) => {
     }
   });
 }, null, false);
+
+addRoute('POST', '/api/auth/resend-verification', async (req, res) => {
+  if (req.authContext.user.email_verified_at) return json(res, { success: true, verificationEmailSent: false });
+  if (!verificationAvailable()) return json(res, { error: 'VERIFICATION_EMAIL_UNAVAILABLE' }, 503);
+  let token;
+  try {
+    token = db.transaction(() => reserveVerification(req.authContext.user.id));
+  } catch (error) {
+    const limited = error.message === 'VERIFICATION_EMAIL_RATE_LIMITED';
+    return json(res, { error: limited ? 'VERIFICATION_EMAIL_RATE_LIMITED' : 'VERIFICATION_EMAIL_UNAVAILABLE' }, limited ? 429 : 503);
+  }
+  if (!await sendVerification(req.authContext.user.email, token)) {
+    return json(res, { error: 'VERIFICATION_EMAIL_SEND_FAILED', verificationEmailSent: false }, 503);
+  }
+  return json(res, { success: true, verificationEmailSent: true });
+});
+
+addRoute('POST', '/api/auth/verify-email', async (req, res) => {
+  try {
+    const { token } = JSON.parse(await readBody(req));
+    if (!consumeVerification(req.authContext.user.id, token)) {
+      return json(res, { error: 'EMAIL_VERIFICATION_INVALID' }, 400);
+    }
+  } catch { return json(res, { error: 'EMAIL_VERIFICATION_INVALID' }, 400); }
+  const secureFlag = config.IS_PROD ? '; Secure' : '';
+  res.setHeader('Set-Cookie', [
+    `session_id=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`,
+    `_csrf=; Path=/; SameSite=Lax; Max-Age=0${secureFlag}`
+  ]);
+  return json(res, { success: true });
+});
 
 addRoute('GET', '/api/auth/google/start', (req, res) => {
   if (!config.GOOGLE_CLIENT_ID || !config.GOOGLE_CLIENT_SECRET || !config.GOOGLE_REDIRECT_URI) {
@@ -4324,6 +4384,10 @@ addRoute('POST', '/api/streams/publish_done', async (req, res) => {
 export async function handleRequest(req, res) {
   const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = parsedUrl.pathname;
+  if (pathname.startsWith('/api/auth/')) {
+    res.authRoute = true;
+    res.setHeader('Cache-Control', 'no-store');
+  }
   // Android link verification fetches public metadata without browser headers.
   // It grants URL handling only; camera capabilities and approval are unchanged.
   if (pathname === '/.well-known/assetlinks.json') {
@@ -4430,6 +4494,7 @@ export async function handleRequest(req, res) {
         const content = fs.readFileSync(path.join(PUBLIC_DIR, 'app.html'), 'utf8');
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
+          'Referrer-Policy': 'no-referrer',
           'X-Frame-Options': 'DENY',
           'X-Content-Type-Options': 'nosniff',
           'Content-Security-Policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval';"

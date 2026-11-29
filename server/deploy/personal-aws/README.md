@@ -20,6 +20,15 @@ approves access and the complete confirmation flow passes its release checks.
 The hosted application has not changed. No VM role, administrator credential
 transfer, security-group edit or service restart was performed for this step.
 
+The email backend uses the pinned SES SDK in `package-lock.json`; the packer
+includes the lockfile and both mail modules. A release must install dependencies
+with `npm ci --omit=dev --ignore-scripts` in its new staged release, not in the
+active tree. The original fresh-only installer is not a live upgrade path.
+The service currently denies EC2 IMDS; instance-profile credentials require a
+separately reviewed, narrow access exception before activation. Never transfer
+the personal administrator keys to the host. UI approval, SES production access
+and a separate rollback-protected live release are still required.
+
 ## Live ANIMATION_37 release (2026-11-23)
 
 Current release: `eb562d6c51dfabc39dbc07ed1c1082fbec2e57796d45a161e4d6a68a311dc542`.

@@ -44,6 +44,8 @@ export function initDatabase() {
       email TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
       has_password INTEGER DEFAULT 1,
+      email_verification_required INTEGER NOT NULL DEFAULT 0,
+      email_verified_at TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -210,6 +212,28 @@ export function initDatabase() {
   } catch (err) {
     // Column already exists or table is blank
   }
+
+  const userColumns = db.queryAll('PRAGMA table_info(users)');
+  for (const column of ['email_verification_required INTEGER NOT NULL DEFAULT 0', 'email_verified_at TEXT']) {
+    if (!userColumns.some(existing => existing.name === column.split(' ')[0])) {
+      db.exec(`ALTER TABLE users ADD COLUMN ${column};`);
+    }
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS email_verifications (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      token_hash TEXT UNIQUE NOT NULL,
+      expires_at TEXT NOT NULL,
+      sent_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS email_send_attempts (
+      id INTEGER PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      attempted_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_email_attempt_time ON email_send_attempts(attempted_at);
+    CREATE INDEX IF NOT EXISTS idx_email_attempt_user ON email_send_attempts(user_id, attempted_at);
+  `);
 
   for (const column of [
     'ingest_key_hash TEXT',

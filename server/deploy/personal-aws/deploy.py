@@ -21,8 +21,8 @@ SUBNET = 'subnet-04c51171b39585dcb'
 NAME = 'emberstage-account'
 FILES = [f'server/src/{name}.js' for name in (
     'index', 'config', 'db', 'server', 'crypto-utils', 'worker-manager',
-    'nango-client', 'camera-rooms', 'device-summary')]
-FILES += ['server/package.json']
+    'nango-client', 'camera-rooms', 'device-summary', 'ses-mailer', 'email-verification')]
+FILES += ['server/package.json', 'server/package-lock.json']
 FILES += [f'server/public/app.{ext}' for ext in ('html', 'js', 'css')]
 FILES += ['server/public/camera.html', 'server/public/camera.js']
 FILES += ['server/public/camera-inter.ttf', 'server/public/camera-inter-license.txt']

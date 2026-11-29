@@ -4,6 +4,7 @@ obs-bundle-audit.json
 obs-bundle-streaming-history.txt
 server/.env
 server/data/
+server/node_modules/
 server/*.db
 server/*.db-shm
 server/*.db-wal
