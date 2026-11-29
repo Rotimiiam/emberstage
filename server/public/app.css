@@ -173,7 +173,7 @@ body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) 
 
 .auth-layout {
   min-height: 100vh;
-  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-family: var(--body-font);
   width: min(1088px, calc(100% - 48px));
   max-width: 1088px;
   margin: 0 auto;
@@ -213,7 +213,7 @@ body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) 
 }
 
 .auth-word {
-  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-family: var(--display-font);
   font-size: 49px;
   font-weight: 800;
   letter-spacing: -0.02em;
@@ -226,7 +226,7 @@ body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) 
   max-width: 28ch;
   margin-top: -4px;
   color: #d9b5a6;
-  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-family: var(--body-font);
   font-size: 1rem;
   font-weight: 400;
   line-height: 1.45;
@@ -403,7 +403,7 @@ body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) 
 .auth-card .eyebrow {
   color: #f0b9a4;
   letter-spacing: 0.14em;
-  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-family: var(--body-font);
   font-size: 0.78rem;
   font-weight: 700;
 }
@@ -411,7 +411,7 @@ body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) 
 .auth-card-head h2 {
   margin: 6px 0 8px;
   color: #f7f4f2;
-  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-family: var(--display-font);
   font-size: clamp(1.65rem, 2.1vw, 1.9rem);
   font-weight: 700;
   letter-spacing: -0.035em;
@@ -422,7 +422,7 @@ body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) 
   max-width: 312px;
   margin: 0;
   color: #e8c8ba;
-  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-family: var(--body-font);
   font-size: 0.95rem;
   font-weight: 400;
   line-height: 1.35;
@@ -482,7 +482,7 @@ body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) 
 .auth-card .form-group label,
 .auth-card .auth-email-label {
   color: #c9a89c;
-  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-family: var(--body-font);
   font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.12em;
@@ -599,7 +599,7 @@ body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) 
   margin-top: 2px;
   text-align: left;
   color: #e7c3b4;
-  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-family: var(--body-font);
   font-size: 0.98rem;
   font-weight: 500;
 }
@@ -643,7 +643,7 @@ body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) 
   border-radius: 10px;
   background: #0c1014;
   color: #f3f0ee;
-  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-family: var(--body-font);
   font-size: 1rem;
   overflow-wrap: anywhere;
 }
@@ -653,7 +653,7 @@ body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) 
   border-radius: 10px;
   background: #ff6a1a;
   color: #1a0a04;
-  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-family: var(--display-font);
   font-size: 1.02rem;
   font-weight: 700;
   letter-spacing: -0.01em;
@@ -1945,6 +1945,12 @@ body:has(#portal-loading:not([hidden])) .portal-backdrop {
 }
 
 /* Stitch tablet portal: obsidian surfaces, ember action, metric cards. */
+.portal-app { font-family: var(--body-font); }
+.portal-app h1,
+.portal-app h2,
+.portal-app h3,
+.portal-app h4 { font-family: var(--display-font); }
+.portal-app .btn { font-family: var(--display-font); }
 .portal-app .panel {
   background: #171c22;
   box-shadow: none;
@@ -1961,6 +1967,12 @@ body:has(#portal-loading:not([hidden])) .portal-backdrop {
 .portal-app .btn { min-height: 38px; border-radius: 6px; font-size: 13px; padding: 8px 12px; }
 .portal-app .form-control, .portal-app select { border-radius: 6px; }
 .portal-app .status-chip, .portal-app .meter-pill { width: auto; font-size: 12px; padding: 4px 8px; }
+.portal-app .stage-label,
+.portal-app .eyebrow,
+.portal-app .field-label,
+.portal-app .form-group label,
+.portal-app .status-chip,
+.portal-app .meter-pill { font-family: var(--mono-font); }
 .sidebar-note { display: none; }
 .workspace-chip, .operator-card { border: 0; padding: 10px 6px; background: transparent; }
 .workspace-chip-copy, .operator-copy { min-width: 0; gap: 3px; }
