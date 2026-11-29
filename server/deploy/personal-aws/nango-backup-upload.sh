@@ -35,6 +35,8 @@ OBJECT_KEY="daily/$(date -u +%Y/%m/%d)/nango-${STAMP}.tar.gz"
 ARCHIVE="$WORK/nango-${STAMP}.tar.gz"
 SSH_KEY=/etc/emberstage-nango-backup/backup-key
 KNOWN_HOSTS=/etc/emberstage-nango-backup/known_hosts
+AWS_CLI=/usr/local/bin/aws
+[[ -x "$AWS_CLI" ]]
 
 ssh -T -i "$SSH_KEY" \
   -o IdentitiesOnly=yes \
@@ -69,7 +71,7 @@ with tarfile.open(Path(sys.argv[1]), 'r:gz') as archive:
 PY
 
 RESPONSE="$WORK/put-object.json"
-/usr/bin/aws --region us-east-1 s3api put-object \
+"$AWS_CLI" --region us-east-1 s3api put-object \
   --bucket "$NANGO_BACKUP_BUCKET" \
   --key "$OBJECT_KEY" \
   --body "$ARCHIVE" \
