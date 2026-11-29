@@ -876,9 +876,7 @@ function renderAuthView() {
   } else if (mode === 'check-email') {
     modeLabel.textContent = 'Check your email';
     authTitle.textContent = 'Check your email';
-    if (registerMailSent === true) {
-      authSubcopy.textContent = `We sent a confirmation link to ${email}. Open it on this device, then press Confirm email. Opening the link does not confirm it.`;
-    } else if (registerMailSent === false) {
+    if (registerMailSent === false) {
       authSubcopy.textContent = 'We could not send the confirmation email. Use Resend confirmation.';
     } else if (!verificationAvailable) {
       authSubcopy.textContent = 'Confirmation email is unavailable right now. You can try Resend confirmation later.';

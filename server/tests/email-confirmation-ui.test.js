@@ -412,7 +412,7 @@ test('email confirmation: register reports a send only when the server says it w
   sent.document.getElementById('reg-workspace').value = 'Sunday';
   vm.runInContext('state.isRegisterMode = true', sent.context);
   await sent.document.getElementById('auth-form').listeners.submit({ preventDefault() {} });
-  assert.match(sent.document.getElementById('auth-subcopy').textContent, /We sent a confirmation link to ada@example.com/);
+  assert.equal(sent.document.getElementById('auth-subcopy').textContent, 'Confirm your email to continue. Open your confirmation link, or use Resend confirmation.');
   assert.equal(sent.calls.some((call) => call.url === '/api/workspaces'), false);
 
   const unsent = boot({
