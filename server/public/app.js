@@ -121,7 +121,7 @@ const PORTAL_VIEWS = {
   broadcasts: {
     kicker: 'Portal Studio',
     title: 'Channels & Destinations',
-    subtitle: 'Connected destinations, custom RTMP, and YouTube planning.'
+    subtitle: 'Manage streaming destinations and custom RTMP.'
   },
   devices: {
     kicker: 'Portal Studio',
@@ -130,7 +130,7 @@ const PORTAL_VIEWS = {
   },
   workspace: {
     kicker: 'Portal Studio',
-    title: 'Workspace',
+    title: 'Workspace Settings',
     subtitle: 'Plan, billing, and who can manage this workspace.'
   }
 };
@@ -1520,26 +1520,32 @@ function renderProviderTargetRow(target) {
 function renderProviderCard(provider) {
   const details = state.providers[provider] || {};
   const targets = state.providerTargets.filter((target) => target.provider === provider);
-  const statusLabel = details.connected ? 'Connected' : (details.connect_available ? 'Disconnected' : 'Unavailable');
-  const statusTone = details.connected ? 'success' : (details.connect_available ? 'warning' : 'muted');
-  const unavailableCopy = details.reason || 'OAuth is not configured.';
+  const providerName = provider === 'youtube' ? 'YouTube' : titleCase(provider);
+  const icons = {
+    youtube: '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="4" fill="currentColor"/><path d="m10 9 6 3-6 3Z" fill="white"/></svg>',
+    twitch: '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M4 2 2 6v14h5v3l3-3h4l8-8V2H4Zm16 9-4 4h-4l-3 3v-3H6V4h14v7Z" fill="currentColor"/><path d="M10 7v5m5-5v5" stroke="currentColor" stroke-width="2"/></svg>',
+    facebook: '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M14 22v-9h3l.5-4H14V7c0-1.2.4-2 2-2h2V1.5c-.7-.1-1.8-.2-3-.2-3 0-5 1.8-5 5.2V9H7v4h3v9h4Z" fill="currentColor"/></svg>'
+  };
+  const status = state.ui.statuses[`provider-${provider}`];
+  const reason = details.reason || (!details.connected && !details.connect_available ? 'OAuth is not configured.' : '');
   return `
     <article class="provider-surface">
-      <div class="section-head section-head-tight">
-        <div>
-          <h3>${escapeHtml(titleCase(provider))}</h3>
-          <p class="section-copy">${details.connected ? `${targets.length} destination${targets.length === 1 ? '' : 's'} connected` : details.connect_available ? 'Not connected.' : escapeHtml(unavailableCopy)}</p>
+      <div class="provider-card-header">
+        <div class="provider-badge provider-badge-${escapeHtml(provider)}" aria-hidden="true">${icons[provider] || escapeHtml(provider.slice(0, 1).toUpperCase())}</div>
+        <div class="provider-copy">
+          <h3>${escapeHtml(providerName)}</h3>
+          <p class="section-copy">${details.connected ? `${targets.length} destination${targets.length === 1 ? '' : 's'} connected` : 'Not connected'}</p>
         </div>
-        ${statusChip(statusLabel, statusTone)}
+        ${details.connected ? statusChip('Connected', 'success') : !details.connect_available ? statusChip('Unavailable', 'muted') : ''}
       </div>
       <div class="panel-actions provider-action-row">
         ${details.connected
           ? `<button class="btn btn-secondary" type="button" data-action="disconnect-provider" data-provider="${escapeHtml(provider)}" ${isSetupLocked() || isBusy(`provider-disconnect-${provider}`) ? 'disabled' : ''}>${isBusy(`provider-disconnect-${provider}`) ? 'Disconnecting…' : 'Disconnect'}</button>`
           : `<button class="btn" type="button" data-action="connect-provider" data-provider="${escapeHtml(provider)}" ${!details.connect_available || isSetupLocked() || isBusy(`provider-connect-${provider}`) ? 'disabled' : ''}>${isBusy(`provider-connect-${provider}`) ? 'Opening…' : 'Connect'}</button>`}
       </div>
-      ${details.reason && !details.connected ? `<div class="provider-note">${escapeHtml(details.reason)}</div>` : ''}
-      ${renderStatus(`provider-${provider}`)}
-      ${!details.connected && state.ui.statuses[`provider-${provider}`]?.connectUrl ? `<a class="btn btn-secondary" href="${escapeHtml(state.ui.statuses[`provider-${provider}`].connectUrl)}" target="_blank" rel="noopener noreferrer">Continue ${escapeHtml(titleCase(provider))} sign-in</a>` : ''}
+      ${reason && reason !== status?.message ? `<div class="provider-note">${escapeHtml(reason)}</div>` : ''}
+      ${status?.message ? `<div class="provider-error">${renderStatus(`provider-${provider}`)}</div>` : ''}
+      ${!details.connected && status?.connectUrl ? `<a class="btn btn-secondary" href="${escapeHtml(status.connectUrl)}" target="_blank" rel="noopener noreferrer">Continue ${escapeHtml(providerName)} sign-in</a>` : ''}
     </article>
   `;
 }
@@ -1643,6 +1649,7 @@ function renderChannelsPanel() {
   const onChannelsPage = currentViewName() === 'broadcasts';
   panel.innerHTML = `
     <div class="panel-stack channels-panel-shell ${onChannelsPage ? 'is-page' : 'is-rail'}">
+      <section class="connected-channels-section">
       <div class="channels-head">
         <div>
           <h2>Your channels</h2>
@@ -1653,14 +1660,15 @@ function renderChannelsPanel() {
       ${renderStatus('channels')}
       ${sessionLockCopy()}
       <div class="provider-target-list destination-list">
-        ${state.providerTargets.length ? state.providerTargets.map((target) => renderProviderTargetRow(target)).join('') : '<div class="empty-state-inline">No destinations connected. Provider sign-in stays unavailable until it is configured.</div>'}
+        ${state.providerTargets.length ? state.providerTargets.map((target) => renderProviderTargetRow(target)).join('') : '<div class="empty-state-inline">Connect a channel or add a custom RTMP destination.</div>'}
       </div>
-      <details class="portal-details connections-details" ${state.providerTargets.length ? '' : 'open'}>
-        <summary>Connect or manage accounts</summary>
-        <div class="provider-surface-grid portal-details-body">
+      </section>
+      <section class="connections-section">
+        <h3>Add streaming channels</h3>
+        <div class="provider-surface-grid">
           ${PROVIDERS.map((provider) => renderProviderCard(provider)).join('')}
         </div>
-      </details>
+      </section>
       ${renderCustomTargets()}
     </div>
   `;
@@ -1689,6 +1697,8 @@ function renderBroadcastList(targetId, broadcasts, selectedId) {
 function renderYouTubeStudio() {
   const container = document.getElementById('youtube-studio-panel');
   const targets = youtubeTargets();
+  const panel = container.closest('.youtube-studio-panel');
+  if (panel) panel.hidden = !targets.length;
   const target = selectedYoutubeTarget();
   const broadcasts = target ? (state.youtubeBroadcasts[target.id] || []) : [];
   const selectedId = target ? (state.youtubeBroadcastSelections[target.id] || getSelectedBroadcastForTarget(target.id)?.id || '') : '';
@@ -1698,7 +1708,7 @@ function renderYouTubeStudio() {
     container.innerHTML = `
       <div class="panel-stack">
         ${renderStatus('youtube-studio')}
-        <div class="empty-state-inline">Connect YouTube first. This portal only shows real YouTube broadcast controls where the backend actually supports them.</div>
+        <div class="empty-state-inline">Connect YouTube to plan a broadcast.</div>
       </div>
     `;
     return;
@@ -1938,31 +1948,11 @@ function renderDevicesPanel() {
   const activeDevice = selectedDevice();
   const pairingBlocked = pairingBlockedReason();
   document.getElementById('devices-panel').innerHTML = `
-    <div class="panel-stack">
+    <div class="panel-stack devices-panel-layout">
       ${renderStatus('devices')}
-      <div class="pairing-shell">
-        <div>
-          <h3>${pairingBlocked ? 'Pairing unavailable' : 'Pairing'}</h3>
-          <p class="section-copy">${escapeHtml(pairingBlocked || 'The dock uses this short-lived code once, then keeps its own device session.')}</p>
-        </div>
-        <form id="pairing-code-form" class="pairing-inline-form">
-          <input class="form-control" type="text" name="deviceName" value="${escapeHtml(state.linkCode?.deviceName || '')}" placeholder="Front left encoder" ${isSetupLocked() || pairingBlocked ? 'disabled' : ''}>
-          <button class="btn" type="submit" ${isSetupLocked() || pairingBlocked || isBusy('pairing-code') ? 'disabled' : ''}>${isBusy('pairing-code') ? 'Generating…' : 'Generate code'}</button>
-        </form>
-        ${state.linkCode ? `
-          <div class="pairing-live-card">
-            <div>
-              <p class="field-label">Current pairing code</p>
-              <div class="pairing-code mono-value">${escapeHtml(state.linkCode.code)}</div>
-              <div class="pairing-timer" id="link-code-timer">Expires ${escapeHtml(formatRelativeTime(state.linkCode.expiresAt))}</div>
-            </div>
-            <div class="panel-actions">
-              <button class="btn btn-secondary" type="button" data-action="copy-link-code">Copy code</button>
-            </div>
-          </div>
-        ` : ''}
-      </div>
-      <div class="device-list-shell">
+      <section class="card panel device-list-card">
+        <h3>Paired devices</h3>
+        <div class="device-list-shell">
         ${devices.length ? devices.map((device) => `
           <article class="device-row ${device.id === activeDevice?.id ? 'device-row-active' : ''}">
             <div>
@@ -1980,7 +1970,32 @@ function renderDevicesPanel() {
             </div>
           </article>
         `).join('') : '<div class="empty-state-inline">No devices paired yet.</div>'}
-      </div>
+        </div>
+      </section>
+      <section class="card panel pairing-card">
+        <div class="pairing-shell">
+          <div>
+            <h3>${pairingBlocked ? 'Pairing unavailable' : 'Pairing'}</h3>
+            <p class="section-copy">${escapeHtml(pairingBlocked || 'The dock uses this short-lived code once, then keeps its own device session.')}</p>
+          </div>
+          <form id="pairing-code-form" class="pairing-inline-form">
+            <input class="form-control" type="text" name="deviceName" value="${escapeHtml(state.linkCode?.deviceName || '')}" placeholder="Front left encoder" ${isSetupLocked() || pairingBlocked ? 'disabled' : ''}>
+            <button class="btn" type="submit" ${isSetupLocked() || pairingBlocked || isBusy('pairing-code') ? 'disabled' : ''}>${isBusy('pairing-code') ? 'Generating…' : 'Generate code'}</button>
+          </form>
+          ${state.linkCode ? `
+            <div class="pairing-live-card">
+              <div>
+                <p class="field-label">Current pairing code</p>
+                <div class="pairing-code mono-value">${escapeHtml(state.linkCode.code)}</div>
+                <div class="pairing-timer" id="link-code-timer">Expires ${escapeHtml(formatRelativeTime(state.linkCode.expiresAt))}</div>
+              </div>
+              <div class="panel-actions">
+                <button class="btn btn-secondary" type="button" data-action="copy-link-code">Copy code</button>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+      </section>
     </div>
   `;
 }
@@ -3185,6 +3200,7 @@ async function init() {
 document.addEventListener('DOMContentLoaded', init);
 
 const ANIMATION_258_SOURCE_SHA256 = '829194cc2f0c9b2368037350b461f0c216fc6a826f26386754d165fdaedfaa5a';
+const ANIMATION_33_SOURCE_SHA256 = 'ec82cbb75876c0ca981b0b1ae2ed9c1eba0135c533b8d1feab971ae20ed04fcc';
 const BACKDROP_MAX_EDGE = 1280;
 
 const vs = `attribute vec2 a_position;
@@ -3193,55 +3209,146 @@ void main() {
   v_texCoord = a_position * 0.5 + 0.5;
   gl_Position = vec4(a_position, 0.0, 1.0);
 }`;
-  const fs = `precision highp float;
+const fs = `precision highp float;
 uniform float u_time;
 uniform vec2 u_resolution;
 uniform vec2 u_mouse;
 
+// Simplex-inspired 2D noise / wave functions
 vec2 hash(vec2 p) {
-  p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
-  return -1.0 + 2.0 * fract(sin(p) * 43758.5453123);
+    p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+    return -1.0 + 2.0 * fract(sin(p) * 43758.5453123);
+}
+
+float noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(dot(hash(i + vec2(0.0, 0.0)), f - vec2(0.0, 0.0)),
+                   dot(hash(i + vec2(1.0, 0.0)), f - vec2(1.0, 0.0)), u.x),
+               mix(dot(hash(i + vec2(0.0, 1.0)), f - vec2(0.0, 1.0)),
+                   dot(hash(i + vec2(1.0, 1.0)), f - vec2(1.0, 1.0)), u.x), u.y);
+}
+
+void main() {
+    vec2 st = gl_FragCoord.xy / u_resolution.xy;
+    vec2 pos = (st - 0.5) * vec2(u_resolution.x / u_resolution.y, 1.0);
+
+    // Normalized mouse coordinates
+    vec2 mouse = (u_mouse / u_resolution.xy - 0.5) * vec2(u_resolution.x / u_resolution.y, 1.0);
+    float mouseDist = length(pos - mouse);
+    float mouseGlow = smoothstep(0.6, 0.0, mouseDist) * 0.12;
+
+    float t = u_time * 0.22;
+
+    // Multi-octave gentle flowing organic waves
+    float n1 = noise(pos * 1.4 + vec2(t * 0.35, t * 0.2));
+    float n2 = noise(pos * 2.8 - vec2(t * 0.25, t * 0.4) + n1 * 0.5);
+    float n3 = noise(pos * 4.2 + vec2(t * 0.15, -t * 0.25) + n2 * 0.3);
+
+    // Warm subtle ember glow centers drifting smoothly
+    vec2 c1 = vec2(sin(t * 0.5) * 0.45, cos(t * 0.4) * 0.35);
+    vec2 c2 = vec2(-0.35 + cos(t * 0.35) * 0.3, 0.25 + sin(t * 0.45) * 0.25);
+    vec2 c3 = vec2(0.3 + sin(t * 0.6) * 0.2, -0.3 + cos(t * 0.5) * 0.2);
+
+    float d1 = length(pos - c1);
+    float d2 = length(pos - c2);
+    float d3 = length(pos - c3);
+
+    float blob1 = smoothstep(0.9, 0.05, d1 + n1 * 0.22);
+    float blob2 = smoothstep(0.8, 0.05, d2 + n2 * 0.18);
+    float blob3 = smoothstep(0.7, 0.05, d3 + n3 * 0.15);
+
+    // Light Theme Palette:
+    // Pristine surface base: #f8faff to #eef3fb
+    vec3 baseWhite = vec3(248.0/255.0, 250.0/255.0, 255.0/255.0);
+    vec3 softIceBlue = vec3(232.0/255.0, 240.0/255.0, 254.0/255.0);
+    // Delicate ember orange glow (#ff621f) and warm apricot/peach (#ffa875)
+    vec3 emberPeach = vec3(255.0/255.0, 218.0/255.0, 196.0/255.0);
+    vec3 emberOrange = vec3(255.0/255.0, 115.0/255.0, 45.0/255.0);
+    vec3 sunGold = vec3(255.0/255.0, 185.0/255.0, 100.0/255.0);
+
+    // Blend base background
+    vec3 col = mix(baseWhite, softIceBlue, st.y * 0.65 + n1 * 0.15);
+
+    // Soft warm diffusion layers (kept elegant, clean, high-key for light mode)
+    col = mix(col, emberPeach, blob1 * 0.35);
+    col = mix(col, sunGold, blob2 * 0.22);
+    col = mix(col, emberOrange, (blob3 * 0.12 + mouseGlow));
+
+    // Subtle micro-sheen across diagonal
+    float sheen = smoothstep(0.3, 0.7, n2 * 0.5 + 0.5) * 0.06;
+    col += vec3(sheen);
+
+    // Soft light vignette
+    float edge = length(st - 0.5);
+    col = mix(col, baseWhite, smoothstep(0.35, 0.85, edge) * 0.25);
+
+    gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+const darkFs = `precision highp float;
+
+uniform float u_time;
+uniform vec2 u_resolution;
+uniform vec2 u_mouse;
+varying vec2 v_texCoord;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
 }
 
 float noise(vec2 p) {
   vec2 i = floor(p);
   vec2 f = fract(p);
   vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(dot(hash(i + vec2(0.0, 0.0)), f - vec2(0.0, 0.0)),
-                 dot(hash(i + vec2(1.0, 0.0)), f - vec2(1.0, 0.0)), u.x),
-             mix(dot(hash(i + vec2(0.0, 1.0)), f - vec2(0.0, 1.0)),
-                 dot(hash(i + vec2(1.0, 1.0)), f - vec2(1.0, 1.0)), u.x), u.y);
+  return mix(
+    mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float fbm(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+  for (int i = 0; i < 4; i++) {
+    v += a * noise(p);
+    p = rot * p * 2.0;
+    a *= 0.5;
+  }
+  return v;
 }
 
 void main() {
-  vec2 st = gl_FragCoord.xy / u_resolution.xy;
-  vec2 pos = (st - 0.5) * vec2(u_resolution.x / u_resolution.y, 1.0);
-  vec2 mouse = (u_mouse / u_resolution.xy - 0.5) * vec2(u_resolution.x / u_resolution.y, 1.0);
-  float mouseDist = length(pos - mouse);
-  float mouseGlow = smoothstep(0.6, 0.0, mouseDist) * 0.12;
-  float t = u_time * 0.22;
-  float n1 = noise(pos * 1.4 + vec2(t * 0.35, t * 0.2));
-  float n2 = noise(pos * 2.8 - vec2(t * 0.25, t * 0.4) + n1 * 0.5);
-  float n3 = noise(pos * 4.2 + vec2(t * 0.15, -t * 0.25) + n2 * 0.3);
-  vec2 c1 = vec2(sin(t * 0.5) * 0.45, cos(t * 0.4) * 0.35);
-  vec2 c2 = vec2(-0.35 + cos(t * 0.35) * 0.3, 0.25 + sin(t * 0.45) * 0.25);
-  vec2 c3 = vec2(0.3 + sin(t * 0.6) * 0.2, -0.3 + cos(t * 0.5) * 0.2);
-  float blob1 = smoothstep(0.9, 0.05, length(pos - c1) + n1 * 0.22);
-  float blob2 = smoothstep(0.8, 0.05, length(pos - c2) + n2 * 0.18);
-  float blob3 = smoothstep(0.7, 0.05, length(pos - c3) + n3 * 0.15);
-  vec3 baseWhite = vec3(248.0/255.0, 250.0/255.0, 255.0/255.0);
-  vec3 softIceBlue = vec3(232.0/255.0, 240.0/255.0, 254.0/255.0);
-  vec3 emberPeach = vec3(255.0/255.0, 218.0/255.0, 196.0/255.0);
-  vec3 emberOrange = vec3(255.0/255.0, 115.0/255.0, 45.0/255.0);
-  vec3 sunGold = vec3(255.0/255.0, 185.0/255.0, 100.0/255.0);
-  vec3 col = mix(baseWhite, softIceBlue, st.y * 0.65 + n1 * 0.15);
-  col = mix(col, emberPeach, blob1 * 0.35);
-  col = mix(col, sunGold, blob2 * 0.22);
-  col = mix(col, emberOrange, (blob3 * 0.12 + mouseGlow));
-  float sheen = smoothstep(0.3, 0.7, n2 * 0.5 + 0.5) * 0.06;
-  col += vec3(sheen);
-  float edge = length(st - 0.5);
-  col = mix(col, baseWhite, smoothstep(0.35, 0.85, edge) * 0.25);
+  vec2 uv = v_texCoord;
+  vec2 aspect = vec2(u_resolution.x / max(u_resolution.y, 1.0), 1.0);
+  vec2 p = (uv - 0.5) * aspect;
+
+  float t = u_time * 0.12;
+  vec2 mouseNorm = (u_mouse / max(u_resolution, vec2(1.0))) - 0.5;
+
+  float q = fbm(p * 1.6 + vec2(t * 0.6, -t * 0.4));
+  float r = fbm(p * 2.2 + vec2(q + t * 0.3, -q + t * 0.5) + mouseNorm * 0.15);
+
+  vec3 obsidianDeep = vec3(0.039, 0.059, 0.078);
+  vec3 obsidianMid  = vec3(0.075, 0.102, 0.135);
+  vec3 emberOrange  = vec3(1.0, 0.333, 0.0);
+  vec3 emberAmber   = vec3(1.0, 0.55, 0.1);
+
+  vec3 col = mix(obsidianDeep, obsidianMid, smoothstep(0.2, 0.8, r));
+
+  // Subtle flowing ember aura
+  float emberMask = smoothstep(0.52, 0.88, r) * smoothstep(0.95, 0.15, length(p * 0.85));
+  col += emberOrange * emberMask * 0.18;
+  col += emberAmber * pow(emberMask, 2.0) * 0.10;
+
+  // Soft vignette
+  float vignette = smoothstep(1.25, 0.25, length(p));
+  col *= mix(0.65, 1.0, vignette);
+
   gl_FragColor = vec4(col, 1.0);
 }`;
 
@@ -3271,35 +3378,45 @@ function mountPortalBackdrop() {
     return shader;
   }
 
-  const program = gl.createProgram();
   const vertex = compile(gl.VERTEX_SHADER, vs);
-  const fragment = compile(gl.FRAGMENT_SHADER, fs);
-  if (!program || !vertex || !fragment) return;
-  gl.attachShader(program, vertex);
-  gl.attachShader(program, fragment);
-  gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return;
-  gl.useProgram(program);
+  if (!vertex) return;
+  function createThemeProgram(source) {
+    const program = gl.createProgram();
+    const fragment = compile(gl.FRAGMENT_SHADER, source);
+    if (!program || !fragment) return null;
+    gl.attachShader(program, vertex);
+    gl.attachShader(program, fragment);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null;
+    return {
+      program,
+      position: gl.getAttribLocation(program, 'a_position'),
+      uTime: gl.getUniformLocation(program, 'u_time'),
+      uRes: gl.getUniformLocation(program, 'u_resolution'),
+      uMouse: gl.getUniformLocation(program, 'u_mouse')
+    };
+  }
+  const programs = { light: createThemeProgram(fs), dark: createThemeProgram(darkFs) };
+  if (!programs.light || !programs.dark) return;
+  const themeQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+  const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  const activeTheme = () => themeQuery?.matches ? 'dark' : 'light';
 
   const buffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-  const position = gl.getAttribLocation(program, 'a_position');
-  gl.enableVertexAttribArray(position);
-  gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
-  const uTime = gl.getUniformLocation(program, 'u_time');
-  const uRes = gl.getUniformLocation(program, 'u_resolution');
-  const uMouse = gl.getUniformLocation(program, 'u_mouse');
   let mouse = { x: 0, y: 0 };
   let frame = 0;
   let running = false;
+  let lastTimeMs = 0;
 
   function drawingSize() {
     const rect = canvas.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const width = Math.max(1, Math.min(BACKDROP_MAX_EDGE, Math.round((rect.width || 1280) * dpr)));
-    const height = Math.max(1, Math.min(BACKDROP_MAX_EDGE, Math.round((rect.height || 720) * dpr)));
-    return { width, height };
+    const width = (rect.width || 1280) * dpr;
+    const height = (rect.height || 720) * dpr;
+    const scale = Math.min(1, BACKDROP_MAX_EDGE / Math.max(width, height));
+    return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
   }
 
   function syncSize() {
@@ -3313,7 +3430,13 @@ function mountPortalBackdrop() {
 
   function draw(timeMs) {
     if (gl.isContextLost()) return stop();
+    lastTimeMs = timeMs;
     syncSize();
+    const { program, position, uTime, uRes, uMouse } = programs[activeTheme()];
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.enableVertexAttribArray(position);
+    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
     gl.viewport(0, 0, canvas.width, canvas.height);
     if (uTime) gl.uniform1f(uTime, timeMs * 0.001);
     if (uRes) gl.uniform2f(uRes, canvas.width, canvas.height);
@@ -3325,7 +3448,7 @@ function mountPortalBackdrop() {
     frame = 0;
     if (!running) return;
     draw(timeMs);
-    frame = window.requestAnimationFrame(tick);
+    if (running) frame = window.requestAnimationFrame(tick);
   }
 
   function stop() {
@@ -3350,8 +3473,20 @@ function mountPortalBackdrop() {
   }
 
   window.addEventListener('pointermove', onPointer, { passive: true });
+  function listenForChange(query, callback) {
+    if (query?.addEventListener) query.addEventListener('change', callback);
+    else if (query?.addListener) query.addListener(callback);
+  }
+  listenForChange(themeQuery, () => draw(backdropReducedMotion() ? 0 : lastTimeMs));
+  listenForChange(motionQuery, () => {
+    if (backdropReducedMotion()) {
+      stop();
+      draw(0);
+    } else start();
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) stop();
+    else if (backdropReducedMotion()) draw(0);
     else start();
   });
   window.addEventListener('pagehide', stop);
@@ -3369,7 +3504,9 @@ function mountPortalBackdrop() {
     start,
     stop,
     draw,
-    sourceSha256: ANIMATION_258_SOURCE_SHA256,
+    get sourceSha256() {
+      return activeTheme() === 'dark' ? ANIMATION_33_SOURCE_SHA256 : ANIMATION_258_SOURCE_SHA256;
+    },
     maxEdge: BACKDROP_MAX_EDGE
   };
 }

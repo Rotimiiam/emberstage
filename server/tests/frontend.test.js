@@ -468,7 +468,7 @@ test('frontend copy reflects OBS-start auto-go-live approval flow', () => {
   assert.ok(dockHtml.includes('Approved channels should join automatically.'));
 });
 
-test('frontend branding uses local emberstage svg assets', () => {
+test('frontend branding uses the local mark and exported text wordmark', () => {
   const siteHtml = fs.readFileSync(siteIndexPath, 'utf8');
   const portalHtml = fs.readFileSync(portalHtmlPath, 'utf8');
   const dockHtml = fs.readFileSync(dockPath, 'utf8');
@@ -477,7 +477,9 @@ test('frontend branding uses local emberstage svg assets', () => {
   assert.ok(siteHtml.includes('brand/emberstage-wordmark.svg'));
 
   assert.ok(portalHtml.includes('/assets/brand/favicon.svg'));
-  assert.ok(portalHtml.includes('/assets/brand/emberstage-wordmark.svg'));
+  assert.ok(portalHtml.includes('/assets/brand/emberstage-logo.svg'));
+  assert.match(portalHtml, /class="studio-word">Emberstage<\/span>/);
+  assert.ok(!portalHtml.includes('/assets/brand/emberstage-wordmark.svg'), 'portal must not reintroduce the gold image wordmark');
 
   assert.ok(dockHtml.includes('assets/brand/favicon.svg'));
   assert.ok(dockHtml.includes('assets/brand/emberstage-logo.svg'));

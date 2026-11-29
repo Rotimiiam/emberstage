@@ -325,12 +325,6 @@
               </button>
             </nav>
           </div>
-          <div class="sidebar-bottom">
-            <div class="ingest-tally" aria-live="polite">
-              <strong id="sidebar-ingest-tally"><i></i>Standby</strong>
-              <span>Ingest</span>
-            </div>
-          </div>
         </aside>
 
         <div class="app-main">
@@ -346,7 +340,7 @@
               </span>
             </div>
             <div class="studio-top-actions">
-              <button id="studio-upgrade-btn" class="btn studio-upgrade" type="button" data-action="open-view" data-view="workspace" hidden>Upgrade</button>
+              <button id="studio-upgrade-btn" class="btn studio-upgrade" type="button" data-action="open-view" data-view="workspace" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-13h-7l1-7Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg><span>Upgrade</span></button>
               <button id="refresh-portal-btn" class="studio-icon-btn" type="button" aria-label="Refresh workspace">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </button>
@@ -389,9 +383,9 @@
             </div>
           </section>
 
-          <section id="broadcasts-view" class="portal-view" data-view="broadcasts" hidden aria-labelledby="youtube-studio-title">
+          <section id="broadcasts-view" class="portal-view" data-view="broadcasts" hidden aria-labelledby="view-title">
             <div id="channels-page-slot" class="channels-slot"></div>
-            <section class="card panel youtube-studio-panel">
+            <section class="card panel youtube-studio-panel" hidden>
               <div class="section-head">
                 <div>
                   <p class="eyebrow">YouTube</p>
@@ -405,12 +399,14 @@
           <section id="devices-view" class="portal-view" data-view="devices" hidden aria-labelledby="devices-view-title">
             <h2 id="devices-view-title" class="sr-only">Devices</h2>
             <div class="devices-layout">
-              <section class="card panel" aria-labelledby="devices-view-title">
+              <section class="devices-panel-host" aria-labelledby="devices-view-title">
                 <div id="devices-panel"></div>
               </section>
               <aside class="card panel encoder-rail">
-                <h2 id="encoder-title" class="sr-only">Encoder setup</h2>
-                <div id="encoder-panel"></div>
+                <details class="portal-details encoder-details">
+                  <summary id="encoder-title">Encoder setup</summary>
+                  <div id="encoder-panel" class="portal-details-body" aria-labelledby="encoder-title"></div>
+                </details>
               </aside>
             </div>
           </section>

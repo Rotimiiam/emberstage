@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 
 const html = fs.readFileSync(new URL('../public/app.html', import.meta.url), 'utf8');
 const js = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
@@ -35,11 +36,100 @@ test('light export: header, content title and mobile controls keep the exported 
   assert.match(css, /\.portal-app \.mobile-nav\s*\{\s*display:\s*grid;/);
 });
 
-test('light export: shader is not hidden by the retired auth backdrop rules', () => {
-  assert.match(css, /color-scheme:\s*light/);
+test('Stitch themes: both palettes and the shader remain available', () => {
+  assert.match(css, /--color-scheme:\s*light/);
+  assert.match(css, /--color-scheme:\s*dark/);
+  assert.match(css, /color-scheme:\s*var\(--color-scheme\)/);
   assert.doesNotMatch(css, /#portal-backdrop-canvas\s*\{\s*opacity:\s*0/);
   assert.doesNotMatch(css, /#12161c 0%, #0c0f14 64%/);
   assert.match(js, /ANIMATION_258_SOURCE_SHA256 = '[a-f0-9]{64}'/);
+});
+
+test('Stitch layout: headings do not style Channels content and active navigation styles stay scoped', () => {
+  for (const block of css.matchAll(/([^{}]+)\{([^{}]*font-size[^{}]*)\}/g)) {
+    assert.doesNotMatch(block[1], /channels-slot/);
+  }
+  assert.match(css, /\.portal-app \.nav-link\.nav-link-active\s*\{/);
+  assert.match(css, /\.portal-app \.mobile-nav-link\.mobile-nav-link-active\s*\{/);
+  assert.doesNotMatch(css, /max-width:\s*1180px/);
+  assert.match(js, /class="connected-channels-section"/);
+  assert.match(js, /class="connections-section"/);
+  assert.doesNotMatch(js, /class="connections-details"/);
+});
+
+test('Stitch Devices: the actual device list precedes pairing and encoder details start closed', () => {
+  const render = js.match(/^function renderDevicesPanel\([^]*?^\}/m)?.[0];
+  assert.ok(render);
+  assert.ok(render.indexOf('device-list-card') < render.indexOf('pairing-card'));
+  assert.match(render, /id="pairing-code-form"/);
+  assert.match(render, /data-action="revoke-device"/);
+  const details = html.match(/<details\b[^>]*class="portal-details encoder-details"[^>]*>/)?.[0];
+  assert.ok(details);
+  assert.doesNotMatch(details, /\bopen\b/);
+});
+
+const lightFragment = js.match(/const fs = `([^]*?)`;/)?.[1];
+const darkFragment = js.match(/const darkFs = `([^]*?)`;/)?.[1];
+test('shader sources: exported light and retained approved dark fragments remain pinned', () => {
+  const digest = source => createHash('sha256').update(source.replace(/[ \t]+$/gm, '')).digest('hex');
+  assert.equal(digest(lightFragment), 'b421de5baa30b08373ba53dec90e19824ca4900d78b35ca4601d6de396d340d2');
+  assert.equal(digest(darkFragment), 'efabac03626f1535e24d8e64402300d941f46a4311715c456c1ad78e5e037adb');
+});
+
+test('shader themes: a reduced-motion theme change redraws without allocating another canvas or animation loop', () => {
+  const listeners = {};
+  const theme = { matches: false, addEventListener(_type, callback) { listeners.theme = callback; } };
+  const motion = { matches: true, addEventListener(_type, callback) { listeners.motion = callback; } };
+  let current;
+  let programs = 0;
+  let buffers = 0;
+  let frames = 0;
+  const draws = [];
+  const gl = {
+    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2,
+    createShader: type => ({ type }), shaderSource(shader, source) { shader.source = source; },
+    compileShader() {}, getShaderParameter: () => true,
+    createProgram() { programs++; return { shaders: [] }; },
+    attachShader(program, shader) { program.shaders.push(shader); },
+    linkProgram() {}, getProgramParameter: () => true,
+    getAttribLocation: () => 0, getUniformLocation: () => null,
+    createBuffer() { buffers++; return {}; }, bindBuffer() {}, bufferData() {},
+    isContextLost: () => false, useProgram(program) { current = program; },
+    enableVertexAttribArray() {}, vertexAttribPointer() {}, viewport() {},
+    drawArrays() { draws.push(current.shaders.find(shader => shader.type === 2).source); }
+  };
+  const canvas = {
+    width: 300, height: 150, dataset: {}, setAttribute() {}, addEventListener() {},
+    getContext: () => gl, getBoundingClientRect: () => ({ width: 1280, height: 720 })
+  };
+  const root = { classList: { add() {}, remove() {} } };
+  const window = {
+    devicePixelRatio: 2, addEventListener() {},
+    matchMedia: query => query.includes('color-scheme') ? theme : motion,
+    requestAnimationFrame() { frames++; return frames; }, cancelAnimationFrame() {}
+  };
+  const document = { hidden: false, querySelector: () => root, getElementById: () => canvas, addEventListener() {} };
+  const context = vm.createContext({ window, document, Float32Array, vs: 'vertex', fs: lightFragment, darkFs: darkFragment,
+    BACKDROP_MAX_EDGE: 1280, ANIMATION_258_SOURCE_SHA256: 'light-source', ANIMATION_33_SOURCE_SHA256: 'dark-source' });
+  vm.runInContext(js.match(/^function backdropReducedMotion\([^]*?^\}/m)[0] + '\n' + js.match(/^function mountPortalBackdrop\([^]*?^\}/m)[0], context);
+  context.mountPortalBackdrop();
+  assert.equal(canvas.width, 1280);
+  assert.equal(canvas.height, 720);
+  assert.equal(draws.at(-1), lightFragment);
+  theme.matches = true;
+  listeners.theme();
+  assert.equal(draws.at(-1), darkFragment);
+  assert.equal(window.__emberstageBackdrop.sourceSha256, 'dark-source');
+  assert.equal(frames, 0);
+  assert.equal(programs, 2);
+  assert.equal(buffers, 1);
+  theme.matches = false;
+  listeners.theme();
+  assert.equal(draws.at(-1), lightFragment);
+  motion.matches = false;
+  listeners.motion();
+  assert.equal(frames, 1);
+  window.__emberstageBackdrop.stop();
 });
 
 test('portal design: shared controls have unique IDs and unsupported navigation is absent', () => {
