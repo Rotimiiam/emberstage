@@ -13,6 +13,10 @@
   --gold: #ffb59c;
   --gold-bright: #ff5708;
   --gold-soft: rgba(255, 87, 8, 0.16);
+  --ember-amber: #ffb347;
+  --ember-deep: #d93a00;
+  --ember-glow: rgba(255, 106, 26, 0.22);
+  --motion-quick: 180ms;
   --green: #00e475;
   --green-soft: rgba(0, 228, 117, 0.14);
   --red: #ffb4ab;
@@ -735,12 +739,11 @@ body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) 
   flex: 0 0 auto;
 }
 
-.sidebar-brand-title {
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  text-transform: uppercase;
-  font-family: var(--display-font);
+.sidebar-wordmark {
+  display: block;
+  width: 114px;
+  height: 30px;
+  min-width: 0;
 }
 
 .workspace-chip,
@@ -791,6 +794,7 @@ body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) 
   text-align: left;
   font-size: 0.92rem;
   font-weight: 600;
+  transition: color var(--motion-quick) ease, background var(--motion-quick) ease, border-color var(--motion-quick) ease, transform var(--motion-quick) ease;
 }
 
 .nav-link:hover,
@@ -806,9 +810,9 @@ body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) 
 .nav-link-active,
 .mobile-nav-link-active {
   color: #511500;
-  background: #ff5708;
+  background: linear-gradient(135deg, var(--ember-amber), var(--gold-bright) 62%, var(--ember-deep));
   border-color: transparent;
-  box-shadow: none;
+  box-shadow: 0 8px 22px var(--ember-glow);
   font-weight: 700;
 }
 
@@ -2327,6 +2331,36 @@ body:has(#portal-loading:not([hidden])) .portal-backdrop {
   .auth-form {
     gap: 12px;
   }
+}
+
+/* Quick, restrained feedback for real portal state changes. */
+.portal-view:not([hidden]) {
+  animation: portalViewEnter var(--motion-quick) ease-out both;
+}
+
+.stage-card {
+  transition: transform var(--motion-quick) ease, border-color var(--motion-quick) ease, box-shadow var(--motion-quick) ease;
+}
+
+.portal-app .stage-card {
+  border: 1px solid rgba(255, 138, 31, 0.14);
+}
+
+.provider-surface,
+.broadcast-row,
+.youtube-tab {
+  transition: border-color var(--motion-quick) ease, background var(--motion-quick) ease, box-shadow var(--motion-quick) ease, transform var(--motion-quick) ease;
+}
+
+.broadcast-row-selected,
+.youtube-tab-active {
+  border-color: rgba(255, 138, 31, 0.58);
+  box-shadow: 0 0 0 1px rgba(255, 138, 31, 0.12), 0 10px 24px rgba(0, 0, 0, 0.18);
+}
+
+@keyframes portalViewEnter {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 @media (prefers-reduced-motion: reduce) {
