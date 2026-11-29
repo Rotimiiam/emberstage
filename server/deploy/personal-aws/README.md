@@ -1,5 +1,25 @@
 # Dedicated personal AWS account portal
 
+## SES confirmation sender (2026-11-29)
+
+The owner requested email confirmation for account signups. Personal account
+`962379336291`, profile `personal-plundead`, region `us-east-1` now has a verified
+SES identity for `emberstage.live`. Easy DKIM uses RSA2048; domain verification,
+DKIM and custom MAIL FROM status all returned `SUCCESS`.
+
+The intended sender is `noreply@emberstage.live`. Three DNS-only SES DKIM CNAMEs
+and `bounce.emberstage.live` MX/SPF records were added. Custom MAIL FROM rejects
+sending if its MX becomes invalid. The new `_dmarc.emberstage.live` policy is
+`v=DMARC1; p=none`. Existing Zoho MX, SPF and DKIM records, website DNS and both
+account/phone host records remain unchanged. This does not provision a mailbox.
+
+SES remains in sandbox (200 messages/day, one/second). One transactional
+production-access request was submitted; review is `PENDING`. Do not enable a
+public signup flow that relies on sending to unverified recipients until AWS
+approves access and the complete confirmation flow passes its release checks.
+The hosted application has not changed. No VM role, administrator credential
+transfer, security-group edit or service restart was performed for this step.
+
 ## Live ANIMATION_37 release (2026-11-23)
 
 Current release: `eb562d6c51dfabc39dbc07ed1c1082fbec2e57796d45a161e4d6a68a311dc542`.
