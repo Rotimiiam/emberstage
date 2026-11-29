@@ -79,7 +79,10 @@ if not all(env.get(key) for key in (
     raise SystemExit(1)
 PY
 
-pg_restore --list "$WORK/nango.dump" >/dev/null 2>&1
+docker run --rm --network none \
+  --volume "$WORK/nango.dump:/nango.dump:ro" \
+  --entrypoint pg_restore postgres:16.0-alpine \
+  --list /nango.dump >/dev/null 2>&1
 docker run --detach --rm --name "$CONTAINER" --network none \
   --memory=1g --cpus=1 --tmpfs /var/lib/postgresql/data:rw,size=1g \
   -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16.0-alpine >/dev/null 2>&1
