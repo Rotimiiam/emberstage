@@ -116,6 +116,11 @@ select:disabled {
   opacity: 0;
 }
 
+.portal-shell:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) .portal-backdrop.is-shader .portal-backdrop-field,
+.portal-shell:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) #portal-backdrop-canvas {
+  opacity: 0;
+}
+
 #portal-backdrop-canvas {
   width: 100%;
   height: 100%;
@@ -130,6 +135,20 @@ select:disabled {
   opacity: 0.2;
   background-image: radial-gradient(#5c4037 1px, transparent 1px);
   background-size: 24px 24px;
+}
+
+/* Auth split uses the approved smooth lighting, not the dotted field. */
+#auth-view:not([style*="display: none"]):not([style*="display:none"]) ~ .portal-backdrop-dots,
+.portal-shell:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) .portal-backdrop-dots {
+  display: none;
+}
+
+body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) .portal-backdrop,
+body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) .portal-backdrop-field {
+  background:
+    radial-gradient(ellipse 34% 22% at 58% 16%, rgba(92, 48, 24, 0.22), transparent 72%),
+    radial-gradient(ellipse 28% 24% at 78% 78%, rgba(110, 52, 22, 0.16), transparent 70%),
+    radial-gradient(ellipse 90% 80% at 50% 46%, #12161c 0%, #0c0f14 64%, #080a0e 100%);
 }
 
 .portal-shell > :not(.portal-backdrop) {
@@ -150,50 +169,62 @@ select:disabled {
 
 .auth-layout {
   min-height: 100vh;
-  width: min(1152px, 100%);
-  max-width: none;
+  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  width: min(1088px, calc(100% - 48px));
+  max-width: 1088px;
   margin: 0 auto;
-  padding: 64px 32px;
+  padding: 147px 0 0;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
+  box-sizing: border-box;
 }
 
 .auth-stage {
   width: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(320px, 7fr);
-  gap: 48px;
-  align-items: center;
+  grid-template-columns: minmax(0, 448px) minmax(0, 608px);
+  gap: 32px;
+  align-items: start;
+  justify-content: start;
 }
 
 .auth-context {
   display: grid;
   justify-items: start;
-  gap: 18px;
-  max-width: 560px;
+  align-content: center;
+  gap: 22px;
+  width: 448px;
+  max-width: 100%;
+  min-height: 0;
+  padding-top: 55px;
 }
 
 .auth-mark {
   width: 72px;
   height: 72px;
   display: block;
-  border-radius: 16px;
+  border-radius: 18px;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.35);
 }
 
 .auth-word {
-  font-family: var(--display-font);
-  font-size: clamp(2.4rem, 4vw, 3.4rem);
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  line-height: 0.95;
+  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-size: 49px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
   text-transform: uppercase;
+  color: #f3f1ef;
 }
 
 .auth-context-copy {
-  max-width: 34ch;
-  color: var(--text-muted);
-  font-size: 1.15rem;
+  max-width: 28ch;
+  margin-top: -4px;
+  color: #d9b5a6;
+  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-size: 1rem;
+  font-weight: 400;
   line-height: 1.45;
 }
 
@@ -321,14 +352,19 @@ select:disabled {
 
 .auth-card {
   width: 100%;
-  max-width: none;
+  max-width: 608px;
+  min-height: 355px;
+  height: auto;
   margin: 0;
-  justify-self: stretch;
-  padding: 32px;
-  border-radius: 12px;
-  border: 0;
-  background: #171c22;
-  box-shadow: var(--shadow-lg);
+  justify-self: start;
+  align-self: start;
+  padding: 22px 32px 16px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.04);
+  background: #1a1f26;
+  box-shadow:
+    0 28px 60px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .auth-brand {
@@ -356,21 +392,36 @@ select:disabled {
 }
 
 .auth-card-head {
-  margin-bottom: 22px;
+  margin-bottom: 14px;
   text-align: left;
 }
 
+.auth-card .eyebrow {
+  color: #f0b9a4;
+  letter-spacing: 0.14em;
+  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
 .auth-card-head h2 {
-  margin: 8px 0 6px;
-  font-size: clamp(1.55rem, 3vw, 1.9rem);
-  letter-spacing: -0.03em;
+  margin: 6px 0 8px;
+  color: #f7f4f2;
+  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-size: clamp(1.65rem, 2.1vw, 1.9rem);
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1.05;
 }
 
 .auth-subcopy {
-  max-width: 34ch;
+  max-width: 312px;
   margin: 0;
+  color: #e8c8ba;
+  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
   font-size: 0.95rem;
-  line-height: 1.5;
+  font-weight: 400;
+  line-height: 1.35;
 }
 
 .auth-methods {
@@ -422,6 +473,15 @@ select:disabled {
 
 .auth-form .form-group {
   margin-bottom: 0;
+}
+
+.auth-card .form-group label,
+.auth-card .auth-email-label {
+  color: #c9a89c;
+  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
 }
 
 .form-group label,
@@ -534,8 +594,10 @@ select:disabled {
 .auth-toggle-row {
   margin-top: 2px;
   text-align: left;
-  color: var(--text-muted);
-  font-size: 0.92rem;
+  color: #e7c3b4;
+  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-size: 0.98rem;
+  font-weight: 500;
 }
 
 #auth-toggle-copy {
@@ -554,30 +616,54 @@ select:disabled {
 
 .auth-confirm {
   display: grid;
-  gap: 14px;
+  gap: 12px;
 }
 
 .auth-email-readout {
   display: grid;
-  gap: 7px;
+  gap: 6px;
 }
 
 .auth-email-label {
-  color: var(--text-muted);
-  font-size: 0.78rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  color: #c9a89c;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
 }
 
 .auth-email-value {
-  min-height: 44px;
+  min-height: 42px;
   margin: 0;
   padding: 12px 14px;
-  border-radius: 8px;
-  background: var(--bg-input);
-  color: var(--text-main);
+  border-radius: 10px;
+  background: #0c1014;
+  color: #f3f0ee;
+  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-size: 1rem;
   overflow-wrap: anywhere;
+}
+
+.auth-card .btn-block {
+  min-height: 42px;
+  border-radius: 10px;
+  background: #ff6a1a;
+  color: #1a0a04;
+  font-family: "Manrope", "Avenir Next", "Segoe UI", sans-serif;
+  font-size: 1.02rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  box-shadow: 0 10px 22px rgba(255, 90, 16, 0.22);
+}
+
+.auth-card .btn-block:hover,
+.auth-card .btn-block:focus-visible {
+  background: #ff8a45;
+}
+
+#auth-confirm-back-row {
+  margin-top: 2px;
+  text-align: left;
 }
 
 .auth-confirm-status {
@@ -2078,7 +2164,8 @@ body:has(#portal-loading:not([hidden])) .portal-backdrop {
 
   .auth-layout {
     min-height: 100dvh;
-    padding: 28px 20px;
+    width: min(440px, calc(100% - 32px));
+    padding: 28px 0;
     align-items: center;
   }
 
@@ -2086,17 +2173,22 @@ body:has(#portal-loading:not([hidden])) .portal-backdrop {
     grid-template-columns: minmax(0, 1fr);
     gap: 28px;
     justify-items: center;
+    align-items: center;
   }
 
   .auth-context {
+    width: 100%;
+    min-height: 0;
+    padding-top: 0;
+    align-content: center;
     justify-items: center;
     text-align: center;
     gap: 12px;
   }
 
   .auth-mark {
-    width: 56px;
-    height: 56px;
+    width: 64px;
+    height: 64px;
   }
 
   .auth-word {
@@ -2105,12 +2197,17 @@ body:has(#portal-loading:not([hidden])) .portal-backdrop {
 
   .auth-context-copy {
     font-size: 1rem;
+    max-width: 32ch;
   }
 
   .auth-card {
+    width: 100%;
     max-width: 440px;
+    min-height: 0;
+    height: auto;
     justify-self: center;
-    padding: 24px 20px 18px;
+    align-self: center;
+    padding: 28px 22px 20px;
     border-radius: 18px;
   }
 
@@ -2208,10 +2305,10 @@ body:has(#portal-loading:not([hidden])) .portal-backdrop {
   }
 }
 
-@media (max-height: 760px) and (min-width: 641px) {
+@media (max-height: 640px) and (min-width: 641px) {
   .auth-layout {
-    padding-top: 18px;
-    padding-bottom: 18px;
+    padding-top: 24px;
+    padding-bottom: 16px;
   }
 
   .auth-card {
