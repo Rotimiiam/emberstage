@@ -669,14 +669,16 @@ async function apiCall(method, path, body = null, options = {}) {
 
   if (response.status === 401 && !path.includes('/api/auth/login') && !path.includes('/api/auth/register')) {
     state.user = null;
-    showView('auth');
+    if (!path.includes('/api/auth/verify-email')) showView('auth');
     return null;
   }
 
   const text = await response.text();
   const data = text ? JSON.parse(text) : {};
   if (!response.ok) {
-    throw new Error(data.error || 'API request failed');
+    const error = new Error(data.error || 'API request failed');
+    error.status = response.status;
+    throw error;
   }
   return data;
 }
@@ -750,6 +752,82 @@ function primeBillingReturnFlowFromLocation() {
   clearBillingReturnQuery();
 }
 
+const VERIFY_FRAGMENT = /^#verify-email=([a-f0-9]{64})$/;
+let pendingVerifyToken = '';
+let verifyLinkInvalid = false;
+let verificationAvailable = true;
+let registerMailSent = null;
+let confirmBusy = false;
+let authNotice = null;
+let verifiedEmail = '';
+
+function clearVerifyFragment() {
+  const location = window.location;
+  if (!location) return;
+  const path = `${location.pathname || '/app'}${location.search || ''}`;
+  if (window.history?.replaceState) window.history.replaceState({}, '', path);
+  else location.hash = '';
+}
+
+function takeVerifyTokenFromLocation() {
+  const hash = String(window.location?.hash || '');
+  if (!hash.startsWith('#verify-email=')) return;
+  clearVerifyFragment();
+  const match = hash.match(VERIFY_FRAGMENT);
+  if (!match) {
+    pendingVerifyToken = '';
+    verifyLinkInvalid = true;
+    return;
+  }
+  pendingVerifyToken = match[1];
+  verifyLinkInvalid = false;
+}
+
+function accountEmail() {
+  return state.user?.email || verifiedEmail || '';
+}
+
+function authCardMode() {
+  if (confirmBusy) return 'confirming';
+  if (verifyLinkInvalid) return 'invalid';
+  if (pendingVerifyToken && state.user) return 'confirm';
+  if (state.user?.emailVerificationRequired) return 'check-email';
+  if (verifiedEmail && !state.user) return 'verified';
+  if (pendingVerifyToken) return 'sign-in-to-confirm';
+  if (state.isRegisterMode && verificationAvailable) return 'register';
+  return 'signin';
+}
+
+function confirmationHold(user = state.user) {
+  return !!(user?.emailVerificationRequired || pendingVerifyToken || verifyLinkInvalid);
+}
+
+function paintAuthAlert() {
+  const alertEl = document.getElementById('auth-alert');
+  if (!alertEl) return;
+  if (!authNotice?.message) {
+    alertEl.style.display = 'none';
+    alertEl.textContent = '';
+    return;
+  }
+  alertEl.textContent = authNotice.message;
+  alertEl.className = `alert alert-${authNotice.type === 'success' ? 'success' : 'danger'}`;
+  alertEl.style.display = 'block';
+}
+
+function showAuthEmail(email) {
+  const block = document.getElementById('auth-confirm-email-block');
+  const value = document.getElementById('auth-confirm-email');
+  if (!block || !value) return;
+  if (!email) {
+    block.hidden = true;
+    value.textContent = '';
+    return;
+  }
+  block.hidden = false;
+  value.textContent = email;
+}
+
 function renderAuthView() {
   const workspaceGroup = document.getElementById('workspace-group');
   const modeLabel = document.getElementById('auth-mode-label');
@@ -758,17 +836,104 @@ function renderAuthView() {
   const submitBtn = document.getElementById('auth-submit-btn');
   const toggleCopy = document.getElementById('auth-toggle-copy');
   const toggleLink = document.getElementById('auth-toggle-link');
+  const form = document.getElementById('auth-form');
+  const confirmPanel = document.getElementById('auth-confirm');
+  const confirmButton = document.getElementById('auth-confirm-primary');
+  const confirmStatus = document.getElementById('auth-confirm-status');
+  const confirmBack = document.getElementById('auth-confirm-back-row');
+  if (!verificationAvailable) state.isRegisterMode = false;
+  const mode = authCardMode();
+  const panel = mode === 'check-email' || mode === 'confirm' || mode === 'confirming' || mode === 'invalid';
+  const email = accountEmail();
 
-  if (state.isRegisterMode) {
-    workspaceGroup.style.display = 'block';
+  if (form) form.hidden = panel;
+  if (confirmPanel) confirmPanel.hidden = !panel;
+  if (workspaceGroup) workspaceGroup.style.display = mode === 'register' ? 'block' : 'none';
+  if (toggleCopy) toggleCopy.hidden = !verificationAvailable;
+  if (toggleLink) toggleLink.hidden = !verificationAvailable;
+
+  if (mode === 'register') {
     modeLabel.textContent = 'Register';
     authTitle.textContent = 'Create your workspace';
     authSubcopy.textContent = 'Create the workspace this account will manage.';
     submitBtn.textContent = 'Create workspace';
     toggleCopy.textContent = 'Already have an account?';
     toggleLink.textContent = 'Sign in instead';
+  } else if (mode === 'sign-in-to-confirm') {
+    modeLabel.textContent = 'Confirm email';
+    authTitle.textContent = 'Sign in to confirm your email';
+    authSubcopy.textContent = 'Sign in with the account that owns this link. The link is not used until you press Confirm email.';
+    submitBtn.textContent = 'Sign In';
+    toggleCopy.textContent = 'Need an account?';
+    toggleLink.textContent = 'Create an account';
+  } else if (mode === 'verified') {
+    modeLabel.textContent = 'Sign in';
+    authTitle.textContent = 'Email confirmed';
+    authSubcopy.textContent = `${email} is confirmed. Sign in to continue.`;
+    submitBtn.textContent = 'Sign In';
+    toggleCopy.textContent = 'Need an account?';
+    toggleLink.textContent = 'Create an account';
+  } else if (mode === 'check-email') {
+    modeLabel.textContent = 'Check your email';
+    authTitle.textContent = 'Check your email';
+    if (registerMailSent === true) {
+      authSubcopy.textContent = `We sent a confirmation link to ${email}. Open it on this device, then press Confirm email. Opening the link does not confirm it.`;
+    } else if (registerMailSent === false) {
+      authSubcopy.textContent = 'We could not send the confirmation email. Use Resend confirmation.';
+    } else if (!verificationAvailable) {
+      authSubcopy.textContent = 'Confirmation email is unavailable right now. You can try Resend confirmation later.';
+    } else {
+      authSubcopy.textContent = 'Confirm your email to continue. Open your confirmation link, or use Resend confirmation.';
+    }
+    showAuthEmail(email);
+    if (confirmButton) {
+      confirmButton.hidden = false;
+      confirmButton.disabled = false;
+      confirmButton.textContent = 'Resend confirmation';
+    }
+    if (confirmStatus) {
+      confirmStatus.hidden = true;
+      confirmStatus.textContent = '';
+    }
+    if (confirmBack) confirmBack.hidden = false;
+  } else if (mode === 'confirm' || mode === 'confirming') {
+    modeLabel.textContent = 'Confirm email';
+    authTitle.textContent = mode === 'confirming' ? 'Confirming your email' : 'Confirm email';
+    authSubcopy.textContent = mode === 'confirming'
+      ? `Confirming ${email}. Stay on this page.`
+      : `Confirm ${email} with this link. Opening it did not confirm the address. If the link belongs to this account, press Confirm email to finish. You will need to sign in again afterward.`;
+    showAuthEmail(email);
+    if (confirmButton) {
+      confirmButton.hidden = false;
+      confirmButton.disabled = mode === 'confirming';
+      confirmButton.textContent = 'Confirm email';
+      confirmButton.setAttribute('aria-busy', mode === 'confirming' ? 'true' : 'false');
+    }
+    if (confirmStatus) {
+      confirmStatus.hidden = mode !== 'confirming';
+      confirmStatus.textContent = mode === 'confirming' ? 'Confirming…' : '';
+    }
+    if (confirmBack) confirmBack.hidden = mode === 'confirming';
+  } else if (mode === 'invalid') {
+    modeLabel.textContent = 'Link not valid';
+    authTitle.textContent = "This link can't be used";
+    authSubcopy.textContent = 'Sign in, then use Resend confirmation to send a new link.';
+    showAuthEmail('');
+    if (confirmButton) {
+      confirmButton.hidden = false;
+      confirmButton.disabled = false;
+      confirmButton.textContent = 'Back to sign in';
+      confirmButton.setAttribute('aria-busy', 'false');
+    }
+    if (confirmStatus) {
+      confirmStatus.hidden = true;
+      confirmStatus.textContent = '';
+    }
+    if (confirmBack) confirmBack.hidden = true;
+    if (!authNotice) {
+      authNotice = { type: 'danger', message: 'This confirmation link is expired or invalid. It was not used.' };
+    }
   } else {
-    workspaceGroup.style.display = 'none';
     modeLabel.textContent = 'Sign in';
     authTitle.textContent = 'Welcome back';
     authSubcopy.textContent = 'Sign in to manage your workspace and production decks.';
@@ -777,7 +942,15 @@ function renderAuthView() {
     toggleLink.textContent = 'Create an account';
   }
 
-  updateAuthMethodsVisibility();
+  paintAuthAlert();
+  if (panel) {
+    const methods = document.getElementById('auth-methods');
+    const divider = document.getElementById('auth-divider');
+    if (methods) methods.hidden = true;
+    if (divider) divider.hidden = true;
+  } else {
+    updateAuthMethodsVisibility();
+  }
 }
 
 function updateAuthMethodsVisibility() {
@@ -959,6 +1132,9 @@ async function configureProductAuth() {
   try {
     const response = await fetch('/api/auth/config', { headers: { Accept: 'application/json' } });
     const authConfig = await response.json();
+    if (authConfig?.emailVerification) {
+      verificationAvailable = authConfig.emailVerification.available !== false;
+    }
     if (auth0Button) {
       auth0Button.hidden = !authConfig?.auth0?.enabled;
       auth0Button.style.display = authConfig?.auth0?.enabled ? '' : 'none';
@@ -975,7 +1151,11 @@ async function configureProductAuth() {
       auth0Button.style.display = 'none';
     }
   } finally {
-    updateAuthMethodsVisibility();
+    if (!state.ui.sessionChecking && !state.ui.startupHold && document.getElementById('auth-view')?.style.display !== 'none') {
+      renderAuthView();
+    } else {
+      updateAuthMethodsVisibility();
+    }
   }
 }
 
@@ -2482,6 +2662,157 @@ function handleRefreshClick() {
   Promise.resolve(loadWorkspaceData()).finally(() => setBusy('portal-refresh', false));
 }
 
+function authFailureCopy(error) {
+  if (error?.message === 'VERIFICATION_EMAIL_RATE_LIMITED') {
+    return 'You can request another confirmation later.';
+  }
+  if (error?.message === 'VERIFICATION_EMAIL_UNAVAILABLE' || error?.message === 'VERIFICATION_EMAIL_SEND_FAILED') {
+    return 'The confirmation email could not be sent. Try again.';
+  }
+  return error?.message || 'Something went wrong.';
+}
+
+function clearLocalAccount() {
+  state.user = null;
+  state.workspaces = [];
+  state.activeWorkspaceId = null;
+  state.activeWorkspace = null;
+  state.activeWorkspaceRole = '';
+  clearBillingReturnFlow();
+  state.billing.workspace = null;
+  state.billing.summaryError = '';
+  state.billing.stickyNotice = null;
+  state.providers = {};
+  state.providerTargets = [];
+  state.customTargets = [];
+  state.setup = { ingestServer: '', devices: [], stream: null, destinations: [] };
+  state.selectedDeviceId = '';
+  state.selectedYoutubeTargetId = '';
+  state.youtubeBroadcasts = {};
+  state.youtubeBroadcastSelections = {};
+  state.youtubeThumbnailFiles = {};
+  state.ingestCredentials = null;
+  state.linkCode = null;
+  state.bulkResults = [];
+  state.drafts = {
+    customTarget: { name: '', stream_url: '', stream_key: '' },
+    youtubeCreate: {
+      title: '',
+      description: '',
+      privacyStatus: 'private',
+      scheduledStartTime: '',
+      latencyPreference: 'normal',
+      categoryId: ''
+    },
+    youtubeUpdate: {
+      title: '',
+      description: '',
+      privacyStatus: 'private',
+      latencyPreference: 'normal',
+      categoryId: ''
+    },
+    youtubeBulk: {
+      title: '',
+      description: '',
+      privacyStatus: 'private',
+      latencyPreference: 'normal',
+      categoryId: '',
+      targetIds: []
+    }
+  };
+  state.ui.busy = {};
+  state.ui.authPending = false;
+  state.ui.sessionChecking = false;
+  state.ui.statuses = {};
+  state.ui.lastLoadedAt = null;
+  const password = document.getElementById('auth-password');
+  if (password) password.value = '';
+}
+
+async function requestLogout() {
+  const controller = trackAbort();
+  try { await apiCall('POST', '/api/auth/logout', null, { signal: controller.signal }); } catch (_) {}
+  finally { releaseAbort(controller); }
+}
+
+async function backToSignIn() {
+  verifyLinkInvalid = false;
+  confirmBusy = false;
+  registerMailSent = null;
+  verifiedEmail = '';
+  authNotice = null;
+  state.isRegisterMode = false;
+  if (state.user) await requestLogout();
+  clearLocalAccount();
+  showView('auth');
+  syncLoader();
+}
+
+async function resendConfirmation() {
+  if (confirmBusy || !state.user?.emailVerificationRequired) return;
+  const button = document.getElementById('auth-confirm-primary');
+  if (button) button.disabled = true;
+  try {
+    const data = await apiCall('POST', '/api/auth/resend-verification', {});
+    if (!data) return;
+    if (data.verificationEmailSent === true) {
+      registerMailSent = true;
+      authNotice = { type: 'success', message: 'Confirmation link sent.' };
+    } else {
+      authNotice = { type: 'danger', message: 'The confirmation email could not be sent. Try again.' };
+    }
+  } catch (error) {
+    if (error?.name === 'AbortError') return;
+    authNotice = {
+      type: 'danger',
+      message: error?.status === 429
+        ? 'You can request another confirmation later.'
+        : 'The confirmation email could not be sent. Try again.'
+    };
+  } finally {
+    if (button) button.disabled = false;
+    renderAuthView();
+  }
+}
+
+async function confirmEmail() {
+  if (confirmBusy || !pendingVerifyToken || !state.user) return;
+  const email = state.user.email || '';
+  confirmBusy = true;
+  renderAuthView();
+  try {
+    const data = await apiCall('POST', '/api/auth/verify-email', { token: pendingVerifyToken });
+    if (!data?.success) {
+      confirmBusy = false;
+      renderAuthView();
+      return;
+    }
+    pendingVerifyToken = '';
+    verifyLinkInvalid = false;
+    registerMailSent = null;
+    confirmBusy = false;
+    clearLocalAccount();
+    verifiedEmail = email;
+    authNotice = { type: 'success', message: 'Email confirmed. This session has ended.' };
+    showView('auth');
+  } catch (error) {
+    pendingVerifyToken = '';
+    confirmBusy = false;
+    if (error?.status === 400) {
+      verifyLinkInvalid = true;
+      authNotice = { type: 'danger', message: 'This confirmation link is expired or invalid. It was not used.' };
+      renderAuthView();
+      return;
+    }
+    verifyLinkInvalid = false;
+    registerMailSent = null;
+    verifiedEmail = '';
+    clearLocalAccount();
+    authNotice = { type: 'danger', message: 'We could not check the confirmation. Sign in again to check your account.' };
+    showView('auth');
+  }
+}
+
 function setupEventListeners() {
   if (state.listenersBound) return;
   state.listenersBound = true;
@@ -2505,8 +2836,23 @@ function setupEventListeners() {
 
   document.getElementById('auth-toggle-link').addEventListener('click', (event) => {
     event.preventDefault();
+    if (!verificationAvailable) return;
     state.isRegisterMode = !state.isRegisterMode;
+    authNotice = null;
     renderAuthView();
+  });
+
+  document.getElementById('auth-confirm-primary')?.addEventListener('click', () => {
+    const mode = authCardMode();
+    if (mode === 'confirm') confirmEmail();
+    else if (mode === 'check-email') resendConfirmation();
+    else if (mode === 'invalid') backToSignIn();
+  });
+
+  document.getElementById('auth-confirm-back')?.addEventListener('click', (event) => {
+    event.preventDefault();
+    if (confirmBusy) return;
+    backToSignIn();
   });
 
   document.getElementById('auth-form').addEventListener('submit', async (event) => {
@@ -2514,32 +2860,42 @@ function setupEventListeners() {
     const generation = ++state.ui.authGeneration;
     const email = document.getElementById('auth-email').value;
     const password = document.getElementById('auth-password').value;
-    const alertEl = document.getElementById('auth-alert');
     const submitButton = document.getElementById('auth-submit-btn');
     const idleLabel = submitButton.textContent;
     const controller = trackAbort();
-    alertEl.style.display = 'none';
+    const registering = state.isRegisterMode;
+    authNotice = null;
+    verifiedEmail = '';
+    if (registering) registerMailSent = null;
     try {
-      if (state.isRegisterMode) {
+      if (registering && !verificationAvailable) {
+        authNotice = { type: 'danger', message: 'The confirmation email could not be sent. Try again.' };
+        state.isRegisterMode = false;
+        renderAuthView();
+        return;
+      }
+      if (registering) {
         const workspaceName = document.getElementById('reg-workspace').value;
         if (!workspaceName) throw new Error('Workspace name is required for registration.');
       }
       submitButton.disabled = true;
-      submitButton.textContent = state.isRegisterMode ? 'Creating workspace…' : 'Signing in…';
+      submitButton.textContent = registering ? 'Creating workspace…' : 'Signing in…';
       state.ui.authPending = true;
       syncLoader();
-      if (state.isRegisterMode) {
+      if (registering) {
         const workspaceName = document.getElementById('reg-workspace').value;
-        await apiCall('POST', '/api/auth/register', { email, password, workspaceName }, { signal: controller.signal });
+        const registered = await apiCall('POST', '/api/auth/register', { email, password, workspaceName }, { signal: controller.signal });
+        registerMailSent = registered?.verificationEmailSent === true;
       } else {
+        registerMailSent = null;
         await apiCall('POST', '/api/auth/login', { email, password }, { signal: controller.signal });
       }
       if (generation !== state.ui.authGeneration) return;
       await init();
     } catch (error) {
       if (generation !== state.ui.authGeneration || error?.name === 'AbortError') return;
-      alertEl.textContent = error.message;
-      alertEl.style.display = 'block';
+      authNotice = { type: 'danger', message: authFailureCopy(error) };
+      renderAuthView();
     } finally {
       releaseAbort(controller);
       if (generation !== state.ui.authGeneration) return;
@@ -2551,67 +2907,22 @@ function setupEventListeners() {
   });
 
   document.getElementById('logout-btn').addEventListener('click', async () => {
-    const controller = trackAbort();
     setBusy('logout', true);
-    try { await apiCall('POST', '/api/auth/logout', null, { signal: controller.signal }); } catch (_) {}
-    finally { releaseAbort(controller); setBusy('logout', false); }
-    state.user = null;
-    state.workspaces = [];
-    state.activeWorkspaceId = null;
-    state.activeWorkspace = null;
-    state.activeWorkspaceRole = '';
-    clearBillingReturnFlow();
-    state.billing.workspace = null;
-    state.billing.summaryError = '';
-    state.billing.stickyNotice = null;
-    state.providers = {};
-    state.providerTargets = [];
-    state.customTargets = [];
-    state.setup = { ingestServer: '', devices: [], stream: null, destinations: [] };
-    state.selectedDeviceId = '';
-    state.selectedYoutubeTargetId = '';
-    state.youtubeBroadcasts = {};
-    state.youtubeBroadcastSelections = {};
-    state.youtubeThumbnailFiles = {};
-    state.ingestCredentials = null;
-    state.linkCode = null;
-    state.bulkResults = [];
-    state.drafts = {
-      customTarget: { name: '', stream_url: '', stream_key: '' },
-      youtubeCreate: {
-        title: '',
-        description: '',
-        privacyStatus: 'private',
-        scheduledStartTime: '',
-        latencyPreference: 'normal',
-        categoryId: ''
-      },
-      youtubeUpdate: {
-        title: '',
-        description: '',
-        privacyStatus: 'private',
-        latencyPreference: 'normal',
-        categoryId: ''
-      },
-      youtubeBulk: {
-        title: '',
-        description: '',
-        privacyStatus: 'private',
-        latencyPreference: 'normal',
-        categoryId: '',
-        targetIds: []
-      }
-    };
-    state.ui.busy = {};
-    state.ui.authPending = false;
-    state.ui.sessionChecking = false;
-    state.ui.statuses = {};
-    state.ui.lastLoadedAt = null;
+    pendingVerifyToken = '';
+    verifyLinkInvalid = false;
+    registerMailSent = null;
+    verifiedEmail = '';
+    authNotice = null;
+    confirmBusy = false;
+    try { await requestLogout(); }
+    finally { setBusy('logout', false); }
+    clearLocalAccount();
     showView('auth');
     syncLoader();
   });
 
   window.addEventListener('hashchange', () => {
+    if (String(window.location?.hash || '').startsWith('#verify-email=')) return init();
     if (!state.user) return;
     setActiveView(activeViewFromLocation(), { skipHash: true });
   });
@@ -2789,6 +3100,7 @@ function setupEventListeners() {
 }
 
 async function init() {
+  takeVerifyTokenFromLocation();
   primeBillingReturnFlowFromLocation();
   setupEventListeners();
   const sessionAbort = trackAbort();
@@ -2803,6 +3115,12 @@ async function init() {
     if (sessionAbort.signal.aborted) return;
     if (meData?.success) {
       state.user = meData.user;
+      if (confirmationHold(meData.user)) {
+        state.activeWorkspaceId = null;
+        state.activeWorkspace = null;
+        showView('auth');
+        return;
+      }
       const wsData = await apiCall('GET', '/api/workspaces', null, { signal: sessionAbort.signal });
       if (sessionAbort.signal.aborted) return;
       if (wsData?.workspaces?.length) {

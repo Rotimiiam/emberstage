@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
   <title>Emberstage Portal</title>
-  <!-- Stitch account portal d3ff73da792d467994c2623ae981d26a; sign-in 2d79e4101ee840b88217ab20430f433a -->
+  <!-- Stitch account portal d3ff73da792d467994c2623ae981d26a; sign-in 2d79e4101ee840b88217ab20430f433a; email confirmation 568b2ff445334d09a5e6637e7a7f18d1 -->
   <link rel="stylesheet" href="/app/app.css">
 </head>
 <body>
@@ -278,6 +278,18 @@
                 <a href="#" id="auth-toggle-link">Create an account</a>
               </p>
             </form>
+
+            <div id="auth-confirm" class="auth-confirm" hidden>
+              <div id="auth-confirm-email-block" class="auth-email-readout" hidden>
+                <span class="auth-email-label">Email</span>
+                <p id="auth-confirm-email" class="auth-email-value"></p>
+              </div>
+              <p id="auth-confirm-status" class="auth-confirm-status" role="status" hidden></p>
+              <button type="button" id="auth-confirm-primary" class="btn btn-block">Resend confirmation</button>
+              <p id="auth-confirm-back-row" class="auth-toggle-row">
+                <a href="#" id="auth-confirm-back">Back to sign in</a>
+              </p>
+            </div>
           </section>
         </section>
       </div>
