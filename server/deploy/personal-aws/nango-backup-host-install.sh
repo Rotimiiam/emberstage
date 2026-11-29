@@ -79,10 +79,20 @@ fi
 
 [[ "$EXPECTED_FINGERPRINT" =~ ^SHA256:[A-Za-z0-9+/=]+$ ]] || { usage; exit 2; }
 
-if ! command -v aws >/dev/null 2>&1; then
-  apt-get update -qq >/dev/null
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq awscli >/dev/null
+if ! command -v aws >/dev/null 2>&1 || ! aws --version 2>&1 | grep -q '^aws-cli/2\.'; then
+  command -v curl >/dev/null
+  command -v gpg >/dev/null
+  command -v unzip >/dev/null
+  AWS_INSTALLER=$(mktemp /run/emberstage-aws-cli-install.XXXXXXXX)
+  trap 'rm -f -- "$AWS_INSTALLER"' EXIT
+  curl --fail --silent --show-error --location --connect-timeout 10 --max-time 120 \
+    https://awscli.amazonaws.com/v2/install.sh -o "$AWS_INSTALLER"
+  chmod 0700 "$AWS_INSTALLER"
+  bash "$AWS_INSTALLER" --system --quiet
+  rm -f -- "$AWS_INSTALLER"
+  trap - EXIT
 fi
+aws --version 2>&1 | grep -q '^aws-cli/2\.'
 command -v ssh-keygen >/dev/null
 command -v ssh-keyscan >/dev/null
 command -v flock >/dev/null
