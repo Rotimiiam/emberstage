@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "ai.emberstage.camera",
+      "sha256_cert_fingerprints": [
+        "28:47:89:50:5F:A4:10:28:06:32:4C:EE:52:69:25:AD:3C:67:4B:B6:56:00:0B:FF:6F:C2:70:1D:42:DD:6C:10"
+      ]
+    }
+  }
+]

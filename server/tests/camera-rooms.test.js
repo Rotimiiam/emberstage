@@ -47,6 +47,34 @@ async function request(url, { method = 'GET', body, headers = {}, native = false
 }
 const auth = { authorization: `Bearer ${deviceToken}` };
 
+test('Android association is public HTTPS metadata for the exact camera APK certificate', async () => {
+  const response = await request('/.well-known/assetlinks.json', {
+    headers: { host: 'live.emberstage.live', origin: undefined }
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.data, [{ relation: ['delegate_permission/common.handle_all_urls'], target: {
+    namespace: 'android_app', package_name: 'ai.emberstage.camera', sha256_cert_fingerprints: [
+      '28:47:89:50:5F:A4:10:28:06:32:4C:EE:52:69:25:AD:3C:67:4B:B6:56:00:0B:FF:6F:C2:70:1D:42:DD:6C:10'
+    ]
+  } }]);
+  assert.equal(response.headers['cache-control'], 'public, max-age=300');
+  assert.equal(response.headers['x-content-type-options'], 'nosniff');
+});
+test('Android association excludes account host, foreign origin and forged TLS forwarding', async () => {
+  for (const options of [
+    { headers: { host: 'account.emberstage.live', origin: undefined } },
+    { headers: { host: 'live.emberstage.live', origin: 'https://elsewhere.example' } },
+    { native: true, headers: { host: 'live.emberstage.live', origin: undefined } },
+    { native: true, headers: { host: 'live.emberstage.live', origin: undefined, 'x-forwarded-proto': 'https' } }
+  ]) assert.equal((await request('/.well-known/assetlinks.json', options)).status, 403);
+  assert.equal((await request('/.well-known/assetlinks.json', {
+    native: true, peer: '127.0.0.1', headers: { host: 'live.emberstage.live', origin: undefined, 'x-forwarded-proto': 'https' }
+  })).status, 200);
+  assert.equal((await request('/.well-known/assetlinks.json', {
+    method: 'POST', body: {}, headers: { host: 'live.emberstage.live', origin: undefined }
+  })).status, 405);
+});
+
 test('room creation binds tenant/device, five-minute expiry, fragment-only capability', () => {
   let clock = 1000; const { store, room, created } = fixture({ now: () => clock });
   assert.equal(room.workspaceId, device.workspace_id); assert.equal(room.deviceId, device.id);

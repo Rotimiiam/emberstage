@@ -4324,6 +4324,20 @@ addRoute('POST', '/api/streams/publish_done', async (req, res) => {
 export async function handleRequest(req, res) {
   const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = parsedUrl.pathname;
+  // Android link verification fetches public metadata without browser headers.
+  // It grants URL handling only; camera capabilities and approval are unchanged.
+  if (pathname === '/.well-known/assetlinks.json') {
+    if (req.method !== 'GET') return json(res, { error: 'METHOD_NOT_ALLOWED' }, 405, { Allow: 'GET' });
+    try {
+      cameraSecurity(req, 'https://live.emberstage.live', true, 'https://live.emberstage.live');
+    } catch (error) { return cameraError(res, error, json); }
+    try {
+      const content = fs.readFileSync(path.join(PUBLIC_DIR, 'assetlinks.json'), 'utf8');
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'public, max-age=300', 'X-Content-Type-Options': 'nosniff' });
+      return res.end(content);
+    } catch { return json(res, { error: 'APP_LINKS_UNAVAILABLE' }, 404); }
+  }
   if (['/api/device/publish-admission', '/api/device/publish-status', '/api/streams/publish', '/api/streams/publish_done'].includes(pathname)) {
     res.publishRoute = true;
     res.setHeader('Cache-Control', 'no-store');
