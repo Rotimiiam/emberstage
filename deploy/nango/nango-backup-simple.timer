@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the daily Nango S3 backup
+
+[Timer]
+OnCalendar=dailyutc
+Persistent=true
+Unit=emberstage-nango-backup-simple.service
+
+[Install]
+WantedBy=timers.target
