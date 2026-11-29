@@ -33,8 +33,8 @@ flock -n 9
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 OBJECT_KEY="daily/$(date -u +%Y/%m/%d)/nango-${STAMP}.tar.gz"
 ARCHIVE="$WORK/nango-${STAMP}.tar.gz"
-SSH_KEY=/etc/emberstage/nango-backup/backup-key
-KNOWN_HOSTS=/etc/emberstage/nango-backup/known_hosts
+SSH_KEY=/etc/emberstage-nango-backup/backup-key
+KNOWN_HOSTS=/etc/emberstage-nango-backup/known_hosts
 
 ssh -T -i "$SSH_KEY" \
   -o IdentitiesOnly=yes \

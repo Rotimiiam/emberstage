@@ -7,7 +7,7 @@ After=network-online.target
 Type=oneshot
 User=emberstage-nango-backup
 Group=emberstage-nango-backup
-EnvironmentFile=/etc/emberstage/nango-backup/config.env
+EnvironmentFile=/etc/emberstage-nango-backup/config.env
 Environment=AWS_REGION=us-east-1
 Environment=AWS_DEFAULT_REGION=us-east-1
 Environment=AWS_CONFIG_FILE=/dev/null

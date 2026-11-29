@@ -31,7 +31,7 @@ NANGO_HOST=209.50.55.42
 BUCKET=emberstage-nango-backup-962379336291
 ROLE=emberstage-account-ses
 BACKUP_USER=emberstage-nango-backup
-CONFIG_DIR=/etc/emberstage/nango-backup
+CONFIG_DIR=/etc/emberstage-nango-backup
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 TOKEN=$(curl --fail --silent --show-error --max-time 5 -X PUT \
@@ -98,6 +98,11 @@ aws --version 2>&1 | grep -q '^aws-cli/2\.'
 command -v ssh-keygen >/dev/null
 command -v ssh-keyscan >/dev/null
 command -v flock >/dev/null
+command -v runuser >/dev/null
+runuser -u "$BACKUP_USER" -- env AWS_CONFIG_FILE=/dev/null \
+  AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_REGION=us-east-1 \
+  AWS_DEFAULT_REGION=us-east-1 /usr/local/bin/aws sts get-caller-identity \
+  --query Account --output text | grep -qx "$AWS_ACCOUNT"
 
 APP_ENV_HASH=$(sha256sum /etc/emberstage/runtime.env | awk '{print $1}')
 APP_UNIT_HASH=$(sha256sum /etc/systemd/system/emberstage.service | awk '{print $1}')

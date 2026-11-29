@@ -405,6 +405,8 @@ artifact cleanup is parent-owned, no deletes in this preparation pass.
   key), Compose file, checksums and secret-free table counts. No backup data passes
   through the Mac or is stored persistently on the portal host. Scratch is confined
   to `/run` and removed after each run.
+- Backup-only SSH/AWS CLI state lives in `/etc/emberstage-nango-backup`, separate
+  from the root-only portal runtime environment.
 - Daily timer is `emberstage-nango-backup.timer` at 03:15 UTC with persistent
   catch-up and up to five minutes randomized delay. Manual `--verify-restore` sends
   the uploaded archive to a network-isolated, tmpfs-only PostgreSQL 16 container on
