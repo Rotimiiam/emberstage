@@ -4477,13 +4477,19 @@ export async function handleRequest(req, res) {
       '/assets/brand/favicon.svg': 'assets/brand/favicon.svg',
       '/assets/brand/emberstage-logo.svg': 'assets/brand/emberstage-logo.svg',
       '/assets/brand/emberstage-wordmark.svg': 'assets/brand/emberstage-wordmark.svg',
-      '/assets/css/emberstage_brand.css': 'assets/css/emberstage_brand.css'
+      '/assets/css/emberstage_brand.css': 'assets/css/emberstage_brand.css',
+      '/assets/fonts/inter-latin.woff2': 'assets/fonts/inter-latin.woff2',
+      '/assets/fonts/space-grotesk-latin.woff2': 'assets/fonts/space-grotesk-latin.woff2',
+      '/assets/fonts/jetbrains-mono-latin.woff2': 'assets/fonts/jetbrains-mono-latin.woff2',
+      '/assets/fonts/LICENSES.txt': 'assets/fonts/LICENSES.txt'
     };
     if (Object.hasOwn(brandAssets, pathname)) {
       try {
         const content = fs.readFileSync(path.resolve(__dirname, '../..', brandAssets[pathname]));
         res.writeHead(200, {
-          'Content-Type': pathname.endsWith('.svg') ? 'image/svg+xml' : 'text/css; charset=utf-8',
+          'Content-Type': pathname.endsWith('.woff2') ? 'font/woff2'
+            : pathname.endsWith('.svg') ? 'image/svg+xml'
+            : pathname.endsWith('.txt') ? 'text/plain; charset=utf-8' : 'text/css; charset=utf-8',
           'X-Content-Type-Options': 'nosniff'
         });
         return res.end(content);
