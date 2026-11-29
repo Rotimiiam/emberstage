@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
   <title>Emberstage Portal</title>
-  <!-- Stitch account portal d3ff73da792d467994c2623ae981d26a; sign-in 2d79e4101ee840b88217ab20430f433a; email confirmation 568b2ff445334d09a5e6637e7a7f18d1 -->
+  <!-- Stitch portal a3e465d19127422ea2fc2e259ca488de, c22f9aff035b46678c8ab62467ed9297, 5f138d26fd7742a7949c636b4f6d2025, a72ecba7d9ea4edbae287331037ab44b; sign-in 2d79e4101ee840b88217ab20430f433a; email confirmation 568b2ff445334d09a5e6637e7a7f18d1 -->
   <link rel="stylesheet" href="/app/app.css">
 </head>
 <body>
@@ -295,87 +295,124 @@
       </div>
 
       <div id="app-view" class="portal-app" style="display: none;">
-        <aside class="app-sidebar panel" aria-label="Primary">
-          <div class="sidebar-top">
-            <div class="sidebar-brand">
+        <header class="studio-topbar">
+          <div class="studio-brand-cluster">
+            <a class="studio-brand" href="#overview" data-action="open-view" data-view="overview" data-portal-view="overview">
               <img class="sidebar-logo" src="/assets/brand/emberstage-logo.svg" alt="">
               <img class="sidebar-wordmark" src="/assets/brand/emberstage-wordmark.svg" alt="Emberstage">
-            </div>
-
+            </a>
+            <span class="studio-brand-rule" aria-hidden="true"></span>
             <div class="workspace-chip" aria-label="Active workspace">
-              <div class="workspace-chip-copy">
-                <strong id="header-workspace-name">--</strong>
-                <span id="header-workspace-plan">Free</span>
-              </div>
+              <span class="workspace-chip-kicker">Workspace</span>
+              <strong id="header-workspace-name">--</strong>
+              <span id="header-workspace-plan">Free</span>
             </div>
+          </div>
+          <div class="studio-top-actions">
+            <button id="studio-upgrade-btn" class="btn studio-upgrade" type="button" data-action="open-view" data-view="workspace" hidden>Upgrade</button>
+            <button id="refresh-portal-btn" class="studio-icon-btn" type="button" aria-label="Refresh workspace">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div class="operator-avatar" id="header-user-mark" aria-hidden="true">--</div>
+            <span id="header-user-email" class="sr-only">--</span>
+            <span id="header-user-role" class="sr-only">Workspace member</span>
+          </div>
+        </header>
 
+        <aside class="app-sidebar" aria-label="Studio deck">
+          <div class="sidebar-top">
+            <p class="sidebar-kicker">Studio deck</p>
             <nav class="sidebar-nav" aria-label="Portal sections">
-              <button id="nav-overview" class="nav-link" type="button" data-action="open-view" data-view="overview" data-portal-view="overview">Overview</button>
-              <button id="nav-broadcasts" class="nav-link" type="button" data-action="open-view" data-view="broadcasts" data-portal-view="broadcasts">Broadcasts</button>
-              <button id="nav-devices" class="nav-link" type="button" data-action="open-view" data-view="devices" data-portal-view="devices">Devices</button>
-              <button id="nav-workspace" class="nav-link" type="button" data-action="open-view" data-view="workspace" data-portal-view="workspace">Workspace</button>
+              <button id="nav-overview" class="nav-link" type="button" data-action="open-view" data-view="overview" data-portal-view="overview">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 4.5v2.2M12 17.3v2.2M4.5 12h2.2M17.3 12h2.2M6.7 6.7l1.6 1.6M15.7 15.7l1.6 1.6M17.3 6.7l-1.6 1.6M8.3 15.7l-1.6 1.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                <span>Livestreaming</span>
+              </button>
+              <button id="nav-broadcasts" class="nav-link" type="button" data-action="open-view" data-view="broadcasts" data-portal-view="broadcasts">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="7" cy="12" r="2.2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="17" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="17" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 11.2 15 8.2M9 12.8l6 2.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                <span>Channels</span>
+              </button>
+              <button id="nav-devices" class="nav-link" type="button" data-action="open-view" data-view="devices" data-portal-view="devices">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 18.5 8 21M15 18.5l1 2.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                <span>Devices</span>
+              </button>
+              <button id="nav-workspace" class="nav-link" type="button" data-action="open-view" data-view="workspace" data-portal-view="workspace">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14M5 12h9M5 16h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="17.5" cy="15.5" r="2.2" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>
+                <span>Workspace</span>
+              </button>
             </nav>
           </div>
-
           <div class="sidebar-bottom">
-            <div class="operator-card">
-              <div class="operator-copy">
-                <strong id="header-user-email">--</strong>
-                <span id="header-user-role">Workspace member</span>
-              </div>
+            <div class="ingest-tally" aria-live="polite">
+              <span>Ingest tally</span>
+              <strong id="sidebar-ingest-tally"><i></i>Standby</strong>
             </div>
-            <button id="logout-btn" class="btn btn-secondary btn-block" type="button">Sign Out</button>
+            <button id="logout-btn" class="nav-link nav-link-quiet" type="button">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 7V5.5A1.5 1.5 0 0 1 11.5 4h7A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 10 18.5V17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M13 12H4m0 0 2.4-2.4M4 12l2.4 2.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>Sign out</span>
+            </button>
           </div>
         </aside>
 
         <div class="app-main">
-          <header class="topbar">
+          <div class="studio-page-head">
             <div class="topbar-copy">
-              <h2 id="view-title">Overview</h2>
-              <p id="view-subtitle" class="topbar-subtitle">Enrollment, pairing, and billing for this workspace.</p>
+              <p class="eyebrow" id="view-kicker">Studio deck</p>
+              <h2 id="view-title">Livestreaming</h2>
+              <p id="view-subtitle" class="topbar-subtitle">Manage the destinations for this workspace.</p>
             </div>
-            <div class="topbar-actions">
-              <span id="last-sync-label" class="topbar-sync">Last sync: waiting</span>
-              <button id="refresh-portal-btn" class="btn btn-secondary" type="button">Refresh</button>
-            </div>
-          </header>
-
-          <nav class="mobile-nav panel" aria-label="Portal sections">
-            <button class="mobile-nav-link" type="button" data-action="open-view" data-view="overview" data-portal-view="overview">Overview</button>
-            <button class="mobile-nav-link" type="button" data-action="open-view" data-view="broadcasts" data-portal-view="broadcasts">Broadcasts</button>
-            <button class="mobile-nav-link" type="button" data-action="open-view" data-view="devices" data-portal-view="devices">Devices</button>
-            <button class="mobile-nav-link" type="button" data-action="open-view" data-view="workspace" data-portal-view="workspace">Workspace</button>
-          </nav>
+            <div class="topbar-actions" id="view-actions"></div>
+          </div>
 
           <div id="app-alert" class="alert" style="display: none;"></div>
           <div id="app-pending-slot" data-loader-slot hidden></div>
 
-          <section id="overview-view" class="portal-view" data-view="overview" aria-labelledby="command-stage-title">
-            <section class="command-stage panel">
-              <div class="section-head section-head--hero">
-                <div>
-                  <h2 id="command-stage-title">Delivery path</h2>
-                </div>
-                <div class="hero-actions">
+          <section id="overview-view" class="portal-view" data-view="overview" aria-labelledby="view-title">
+            <div class="live-stage">
+              <section class="player-stage" aria-labelledby="player-stage-title">
+                <div class="player-meta">
                   <span id="active-session-chip" class="status-chip status-chip-muted">Checking session</span>
+                  <p id="command-stage-title" class="player-status-line">No signal</p>
+                </div>
+                <div class="player-frame">
+                  <video id="live-preview" class="live-preview" aria-label="Livestream preview"></video>
+                </div>
+                <p id="player-stage-title" class="player-preview-note">Preview unavailable. Watch the stream on your destination.</p>
+                <div id="command-stage-grid" class="command-stage-grid sr-only" hidden></div>
+              </section>
+              <aside class="live-channel-rail" aria-label="Your channels">
+                <div id="channels-live-slot" class="channels-slot"></div>
+              </aside>
+            </div>
+          </section>
+
+          <section id="broadcasts-view" class="portal-view" data-view="broadcasts" hidden aria-labelledby="youtube-studio-title">
+            <div id="channels-page-slot" class="channels-slot"></div>
+            <section class="card panel youtube-studio-panel">
+              <div class="section-head">
+                <div>
+                  <p class="eyebrow">YouTube</p>
+                  <h2 id="youtube-studio-title">Planning and library</h2>
                 </div>
               </div>
-              <div id="command-stage-grid" class="command-stage-grid"></div>
+              <div id="youtube-studio-panel"></div>
             </section>
+          </section>
 
-            <div class="overview-layout">
-              <section class="card panel overview-main-card" aria-labelledby="channels-title">
+          <section id="devices-view" class="portal-view" data-view="devices" hidden aria-labelledby="devices-view-title">
+            <div class="devices-layout">
+              <section class="card panel" aria-labelledby="devices-view-title">
                 <div class="section-head">
                   <div>
-                    <h2 id="channels-title">Destinations</h2>
+                    <p class="eyebrow">Pairing</p>
+                    <h2 id="devices-view-title">Devices</h2>
                   </div>
                 </div>
-                <div id="channels-panel"></div>
+                <div id="devices-panel"></div>
               </section>
-
               <aside class="card panel encoder-rail" aria-labelledby="encoder-title">
                 <div class="section-head">
                   <div>
+                    <p class="eyebrow">Optional</p>
                     <h2 id="encoder-title">Encoder setup</h2>
                   </div>
                 </div>
@@ -384,41 +421,19 @@
             </div>
           </section>
 
-          <section id="broadcasts-view" class="portal-view" data-view="broadcasts" hidden aria-labelledby="youtube-studio-title">
-            <section class="card panel youtube-studio-panel">
-              <div class="section-head">
-                <div>
-                  <p class="eyebrow">Broadcasts</p>
-                  <h2 id="youtube-studio-title">YouTube planning and assignment</h2>
-                </div>
-              </div>
-              <div id="youtube-studio-panel"></div>
-            </section>
-          </section>
-
-          <section id="devices-view" class="portal-view" data-view="devices" hidden aria-labelledby="devices-view-title">
-            <section class="card panel">
-              <div class="section-head">
-                <div>
-                  <p class="eyebrow">Devices</p>
-                  <h2 id="devices-view-title">Pairing and device access</h2>
-                </div>
-              </div>
-              <div id="devices-panel"></div>
-            </section>
-          </section>
-
           <section id="workspace-view" class="portal-view" data-view="workspace" hidden aria-labelledby="workspace-view-title">
             <section class="card panel">
               <div class="section-head">
                 <div>
                   <p class="eyebrow">Workspace</p>
-                  <h2 id="workspace-view-title">Billing and limits</h2>
+                  <h2 id="workspace-view-title">Billing and access</h2>
                 </div>
               </div>
               <div id="subscription-panel"></div>
             </section>
           </section>
+
+          <div id="channels-panel" hidden></div>
         </div>
       </div>
     </div>

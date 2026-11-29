@@ -114,20 +114,24 @@ const FOCUSABLE_SELECTOR = [
 
 const PORTAL_VIEWS = {
   overview: {
-    title: 'Overview',
-    subtitle: 'Enrollment, pairing, and billing for this workspace.'
+    kicker: 'Studio deck',
+    title: 'Livestreaming',
+    subtitle: 'Manage the destinations for this workspace.'
   },
   broadcasts: {
-    title: 'Broadcasts',
-    subtitle: 'Select, create, update, and transition YouTube broadcasts.'
+    kicker: 'Studio deck',
+    title: 'Channels',
+    subtitle: 'Connected destinations, custom RTMP, and YouTube planning.'
   },
   devices: {
+    kicker: 'Studio deck',
     title: 'Devices',
-    subtitle: 'Pair a device and manage encoder access.'
+    subtitle: 'Pairing codes, device access, and encoder setup.'
   },
   workspace: {
+    kicker: 'Studio deck',
     title: 'Workspace',
-    subtitle: 'Billing status, plan limits, and workspace access.'
+    subtitle: 'Plan, billing, and who can manage this workspace.'
   }
 };
 
@@ -233,6 +237,11 @@ function formatPaidUntil(value) {
     hour: 'numeric',
     minute: '2-digit'
   }).format(date);
+}
+
+function operatorMark(email) {
+  const local = String(email || '').split('@')[0].replace(/[^a-z0-9]/gi, '');
+  return (local.slice(0, 2) || 'ES').toUpperCase();
 }
 
 function roleLabel(role) {
@@ -974,19 +983,43 @@ function currentViewName() {
   return normalizeViewName(state.ui.activeView);
 }
 
+function placeChannelsPanel(viewName) {
+  const panel = document.getElementById('channels-panel');
+  if (!panel) return;
+  const onChannelsPage = viewName === 'broadcasts';
+  const shell = panel.querySelector('.channels-panel-shell');
+  if (shell) {
+    shell.classList.toggle('is-page', onChannelsPage);
+    shell.classList.toggle('is-rail', !onChannelsPage);
+  }
+  const manage = panel.querySelector('[data-channel-management]');
+  if (manage) manage.hidden = onChannelsPage;
+  const slotId = viewName === 'broadcasts' ? 'channels-page-slot' : 'channels-live-slot';
+  const slot = document.getElementById(slotId);
+  if (!slot || panel.parentElement === slot) return;
+  const active = document.activeElement;
+  const restore = active && panel.contains(active) ? active : null;
+  slot.appendChild(panel);
+  panel.hidden = false;
+  if (restore && typeof restore.focus === 'function') restore.focus();
+}
+
 function setActiveView(viewName, options = {}) {
   const nextView = normalizeViewName(viewName);
   state.ui.activeView = nextView;
 
   const titleEl = document.getElementById('view-title');
   const subtitleEl = document.getElementById('view-subtitle');
+  const kickerEl = document.getElementById('view-kicker');
   const viewMeta = PORTAL_VIEWS[nextView];
   if (titleEl) titleEl.textContent = viewMeta.title;
   if (subtitleEl) subtitleEl.textContent = viewMeta.subtitle;
+  if (kickerEl) kickerEl.textContent = viewMeta.kicker;
 
   document.querySelectorAll?.('.portal-view').forEach((section) => {
     const active = section.dataset.view === nextView;
     section.hidden = !active;
+    section.classList?.toggle('is-active', active);
   });
 
   document.querySelectorAll?.('[data-action="open-view"]').forEach((button) => {
@@ -995,6 +1028,8 @@ function setActiveView(viewName, options = {}) {
     button.classList.toggle('mobile-nav-link-active', active);
     button.setAttribute('aria-current', active ? 'page' : 'false');
   });
+
+  placeChannelsPanel(nextView);
 
   if (!options.skipHash && window.location) {
     const desk = deskReturnPending() ? '?desk=1' : '';
@@ -1232,9 +1267,14 @@ async function fetchWorkspaceData(options, workspaceId) {
     document.getElementById('header-workspace-name').textContent = state.activeWorkspace?.name || 'Workspace';
     document.getElementById('header-user-email').textContent = state.user?.email || '—';
     document.getElementById('header-user-role').textContent = roleLabel(state.activeWorkspaceRole);
-    document.getElementById('header-workspace-plan').textContent = getWorkspaceEntitlement().plan === 'pro'
+    const planLabel = getWorkspaceEntitlement().plan === 'pro'
       ? `${getWorkspacePlan().name || 'Emberstage Pro'} · ${formatPlanPrice(getWorkspacePlan())}`
       : 'Free';
+    document.getElementById('header-workspace-plan').textContent = planLabel;
+    const mark = document.getElementById('header-user-mark');
+    if (mark) mark.textContent = operatorMark(state.user?.email);
+    const upgrade = document.getElementById('studio-upgrade-btn');
+    if (upgrade) upgrade.hidden = getWorkspaceEntitlement().plan === 'pro';
 
     reconcileSelections();
     renderApp();
@@ -1306,58 +1346,33 @@ function deviceHasKey(device) {
   return !!device?.ingest_key_last4;
 }
 
-function renderCommandStage() {
+function liveStatusLine() {
   const stream = state.setup.stream;
   const selected = selectedDestinations();
-  const youtubeSelected = selected.filter((destination) => destination.provider === 'youtube');
-  const live = youtubeSelected.filter((destination) => String(destination.delivery?.broadcastStatus || '').toLowerCase() === 'live').length;
+  const live = selected.filter((destination) => String(destination.delivery?.broadcastStatus || '').toLowerCase() === 'live').length;
+  if (live) return { tone: 'danger', chip: 'Live', line: `${live} destination${live === 1 ? '' : 's'} marked live` };
+  if (stream?.status === 'streaming') return { tone: 'warning', chip: 'Ingest', line: 'Encoder signal detected. Preview stays empty on this page.' };
+  if (stream?.status === 'reserved') return { tone: 'warning', chip: 'Reserved', line: 'Session reserved. Waiting for encoder bytes.' };
+  if (selected.length) return { tone: 'muted', chip: 'Standby', line: `${selected.length} destination${selected.length === 1 ? '' : 's'} approved. No signal yet.` };
+  return { tone: 'muted', chip: 'Offline', line: 'No signal' };
+}
 
-  const cards = [
-    stream?.status === 'streaming'
-      ? { title: 'OBS Studio', value: 'Live signal detected', tone: 'danger', copy: stream.started_at ? `Started ${formatDateTime(stream.started_at)}` : 'Encoder is sending video now.' }
-      : stream?.status === 'reserved'
-        ? { title: 'OBS Studio', value: 'Session reserved', tone: 'warning', copy: 'Waiting for ingest bytes.' }
-        : { title: 'OBS Studio', value: 'Offline', tone: 'muted', copy: 'No signal' },
-    selected.some((destination) => destination.delivery?.relayState === 'relaying')
-      ? { title: 'Ember Relay', value: 'Relaying', tone: 'success', copy: 'Bytes are leaving the local relay.' }
-      : selected.length
-        ? { title: 'Ember Relay', value: 'Standby ready', tone: 'warning', copy: `${selected.length} destination${selected.length === 1 ? '' : 's'} approved.` }
-        : { title: 'Ember Relay', value: 'Idle', tone: 'muted', copy: 'No approved destinations yet.' },
-    selected.length
-      ? { title: 'Destinations', value: live ? `${live} live destination${live === 1 ? '' : 's'}` : 'Waiting for signal', tone: live ? 'danger' : 'muted', copy: `${selected.length} configured` }
-      : { title: 'Destinations', value: 'No destinations approved', tone: 'muted', copy: '0 configured' },
-    youtubeSelected.length
-      ? { title: 'Audience live', value: live ? 'Provider marked live' : 'Not live yet', tone: live ? 'danger' : 'warning', copy: live ? 'Live state is separate from privacy and relay readiness.' : 'Provider live stays separate from relay state.' }
-      : { title: 'Audience live', value: 'No broadcast approved', tone: 'muted', copy: 'Choose a YouTube broadcast first.' }
-  ];
-
-  const sessionTone = live
-    ? 'danger'
-    : stream?.status === 'streaming'
-      ? 'warning'
-      : selected.length
-        ? 'warning'
-        : 'muted';
-  const sessionLabel = live
-    ? 'System live'
-    : stream?.status === 'streaming'
-      ? 'Ingest active'
-      : 'System idle';
-
+function renderCommandStage() {
+  const status = liveStatusLine();
   const chip = document.getElementById('active-session-chip');
-  chip.className = `status-chip status-chip-${sessionTone}`;
-  chip.textContent = sessionLabel;
-
-  document.getElementById('command-stage-grid').innerHTML = cards.map((card) => `
-    <article class="stage-card stage-card-${escapeHtml(card.tone)}">
-      <div class="stage-topline">
-        <span class="stage-dot stage-dot-${escapeHtml(card.tone)}"></span>
-        <p class="stage-label">${escapeHtml(card.title)}</p>
-      </div>
-      <h3>${escapeHtml(card.value)}</h3>
-      <p>${escapeHtml(card.copy)}</p>
-    </article>
-  `).join('');
+  const line = document.getElementById('command-stage-title');
+  const tally = document.getElementById('sidebar-ingest-tally');
+  if (chip) {
+    chip.className = `status-chip status-chip-${status.tone}`;
+    chip.textContent = status.chip;
+  }
+  if (line) line.textContent = status.line;
+  if (tally) {
+    tally.className = `ingest-tone-${status.tone}`;
+    tally.innerHTML = `<i></i>${escapeHtml(status.chip)}`;
+  }
+  const grid = document.getElementById('command-stage-grid');
+  if (grid) grid.innerHTML = '';
 }
 
 function renderEncoderPanel() {
@@ -1457,18 +1472,15 @@ function renderProviderTargetRow(target) {
     ? 'Personal Profile broadcasts default to Only Me until Facebook privacy is changed there.'
     : '';
   return `
-    <article class="destination-toggle-row ${target.selected ? 'destination-toggle-row-selected' : ''}">
+    <article class="destination-toggle-row channel-card ${target.selected ? 'destination-toggle-row-selected' : ''}">
       <div class="destination-row-head">
         <div class="destination-toggle-main">
           <div class="provider-badge provider-badge-${escapeHtml(target.provider)}" aria-hidden="true">${escapeHtml(target.provider.slice(0, 1).toUpperCase())}</div>
           <div class="destination-toggle-copy">
             <div class="destination-title-row">
               <strong>${escapeHtml(target.name)}</strong>
-              ${statusChip(target.selected ? 'Enabled' : 'Disabled', target.selected ? 'success' : 'muted')}
             </div>
-            <div class="destination-row-copy">${escapeHtml(summary)}</div>
-            <div class="destination-row-extra destination-approval-copy">${target.selected ? 'Approved for auto-go-live when OBS starts streaming.' : 'Disabled channels stay connected but out of the live path.'}</div>
-            ${facebookPrivacyNote ? `<div class="destination-row-extra">${escapeHtml(facebookPrivacyNote)}</div>` : ''}
+            <div class="destination-row-copy">${escapeHtml(titleCase(target.provider))}${broadcast?.privacyStatus ? ` · ${escapeHtml(titleCase(broadcast.privacyStatus))}` : ''}</div>
           </div>
         </div>
         <div class="destination-row-controls">
@@ -1479,13 +1491,21 @@ function renderProviderTargetRow(target) {
           </label>
         </div>
       </div>
-      <div class="delivery-pill-set delivery-pill-set-wrap delivery-pill-set-compact">
-        ${meterPill(`Relay ${titleCase(relay)}`, toneForRelay(relay))}
-        ${providerReceivingPill(destination)}
-        ${providerLivePill(destination)}
+      <div class="channel-card-foot">
+        <span class="channel-state">${escapeHtml(target.selected ? titleCase(relay) : 'Disabled')}</span>
+        <div class="destination-row-actions">
+          ${target.provider === 'youtube' ? `<button class="btn btn-secondary btn-compact" type="button" data-action="open-view" data-view="broadcasts">${broadcast ? 'Edit' : 'Plan'}</button>` : ''}
+        </div>
       </div>
-      <div class="destination-row-actions">
-        ${target.provider === 'youtube' ? `<button class="btn btn-secondary btn-compact" type="button" data-action="open-view" data-view="broadcasts">${broadcast ? 'Open broadcasts' : 'Configure broadcast'}</button>` : ''}
+      <div class="channel-detail">
+        <div class="destination-row-extra">${escapeHtml(summary)}</div>
+        <div class="destination-row-extra destination-approval-copy">${target.selected ? 'Approved for auto-go-live when OBS starts streaming.' : 'Disabled channels stay connected but out of the live path.'}</div>
+        ${facebookPrivacyNote ? `<div class="destination-row-extra">${escapeHtml(facebookPrivacyNote)}</div>` : ''}
+        <div class="delivery-pill-set delivery-pill-set-wrap delivery-pill-set-compact">
+          ${meterPill(`Relay ${titleCase(relay)}`, toneForRelay(relay))}
+          ${providerReceivingPill(destination)}
+          ${providerLivePill(destination)}
+        </div>
         ${broadcast ? `<details class="portal-details portal-details-inline"><summary>Details</summary><div class="portal-details-body">Broadcast: <strong>${escapeHtml(broadcast.title || 'Untitled')}</strong> · ${escapeHtml(titleCase(broadcast.lifeCycleStatus || 'ready'))}</div></details>` : ''}
       </div>
     </article>
@@ -1611,14 +1631,22 @@ function renderDestinationBoard() {
 }
 
 function renderChannelsPanel() {
-  document.getElementById('channels-panel').innerHTML = `
-    <div class="panel-stack channels-panel-shell">
+  const panel = document.getElementById('channels-panel');
+  if (!panel) return;
+  const selected = selectedDestinations().length;
+  const total = state.providerTargets.length + state.customTargets.length;
+  const onChannelsPage = currentViewName() === 'broadcasts';
+  panel.innerHTML = `
+    <div class="panel-stack channels-panel-shell ${onChannelsPage ? 'is-page' : 'is-rail'}">
+      <div class="channels-head">
+        <div>
+          <h2>Your channels</h2>
+          <p>${escapeHtml(total ? `${selected} of ${total} enabled` : 'None connected')}</p>
+        </div>
+        <button class="btn btn-secondary btn-compact" type="button" data-channel-management data-action="open-view" data-view="broadcasts" ${onChannelsPage ? 'hidden' : ''}>Manage</button>
+      </div>
       ${renderStatus('channels')}
       ${sessionLockCopy()}
-      <div class="overview-copy-row">
-        <span class="overview-summary">Enabled destinations go live when OBS starts.</span>
-        <span class="overview-summary">${selectedDestinations().length ? `${selectedDestinations().length} enabled` : 'No destinations enabled yet'}</span>
-      </div>
       <div class="provider-target-list destination-list">
         ${state.providerTargets.length ? state.providerTargets.map((target) => renderProviderTargetRow(target)).join('') : '<div class="empty-state-inline">No destinations connected. Provider sign-in stays unavailable until it is configured.</div>'}
       </div>
@@ -1631,6 +1659,7 @@ function renderChannelsPanel() {
       ${renderCustomTargets()}
     </div>
   `;
+  placeChannelsPanel(currentViewName());
 }
 
 function renderBroadcastList(targetId, broadcasts, selectedId) {
@@ -1941,7 +1970,7 @@ function renderDevicesPanel() {
               <div class="destination-row-extra">${device.linked_at ? `Linked ${escapeHtml(formatDateTime(device.linked_at))}` : 'Awaiting first dock pair'} · ${deviceHasKey(device) ? `Key ends ••••${escapeHtml(device.ingest_key_last4)}` : 'No OBS key yet'}</div>
             </div>
             <div class="panel-actions panel-actions-wrap">
-              <button class="btn btn-secondary" type="button" data-action="select-device" data-device-id="${escapeHtml(device.id)}">${device.id === activeDevice?.id ? 'Selected for setup' : 'Use in encoder panel'}</button>
+              <button class="btn btn-secondary" type="button" data-action="select-device" data-device-id="${escapeHtml(device.id)}">${device.id === activeDevice?.id ? 'Selected for setup' : 'Use for encoder setup'}</button>
               <button class="btn btn-secondary" type="button" data-action="rotate-ingest-key" data-device-id="${escapeHtml(device.id)}" ${device.status !== 'active' || isSetupLocked() || isBusy(`rotate-device-${device.id}`) ? 'disabled' : ''}>${deviceHasKey(device) ? 'Rotate key' : 'Set up key'}</button>
               <button class="btn btn-danger" type="button" data-action="revoke-device" data-device-id="${escapeHtml(device.id)}" ${isSetupLocked() || isBusy(`revoke-device-${device.id}`) ? 'disabled' : ''}>Revoke</button>
             </div>
