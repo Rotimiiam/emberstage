@@ -56,10 +56,10 @@ PY
   --username=nango --dbname=nango --format=custom --no-owner --no-acl \
   >"$WORK/nango.dump" 2>/dev/null
 [[ -s "$WORK/nango.dump" ]]
-DB_CONTAINER=$("${COMPOSE[@]}" ps -q nango-db)
-[[ -n "$DB_CONTAINER" ]]
-docker exec -i "$DB_CONTAINER" pg_restore --list - \
-  <"$WORK/nango.dump" >/dev/null 2>&1
+docker run --rm --network none \
+  --volume "$WORK/nango.dump:/nango.dump:ro" \
+  --entrypoint pg_restore postgres:16.0-alpine \
+  --list /nango.dump >/dev/null 2>&1
 
 COUNT_SQL=$(cat <<'SQL'
 WITH counts AS (
