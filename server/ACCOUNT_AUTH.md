@@ -21,6 +21,10 @@ See `deploy/personal-aws/README.md` for source pins and deployment evidence.
 
 ## Provider apps
 
+The [framework assessment](AUTH_FRAMEWORK_ASSESSMENT.md) recommends Better Auth
+as a conditional migration candidate. It is not installed or activated in this
+server; the contract below still describes the live custom implementation.
+
 With `APP_BASE_URL=https://account.emberstage.live`, register these exact URLs:
 
 - Google: `https://account.emberstage.live/api/auth/google/callback`
