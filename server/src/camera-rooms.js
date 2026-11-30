@@ -53,9 +53,9 @@ export class CameraRooms {
     this.guestClients = new Map(); this.prefixSalt = crypto.randomBytes(32);
     this.diagnostic = typeof diagnostic === 'function' ? diagnostic : () => {};
   }
-  log(event, roomId, count = 0, marker = '') {
+  log(event, roomId, count = 1, marker = '') {
     if (!DIAGNOSTIC_EVENTS.has(event)) return;
-    const safeCount = Number.isInteger(count) ? Math.max(0, Math.min(65535, count)) : 0;
+    const safeCount = Number.isInteger(count) ? Math.max(1, Math.min(65535, count)) : 1;
     const safeMarker = typeof marker === 'string' && /^CAMERA_[A-Z0-9_]{1,48}$/.test(marker) ? marker : '';
     try { this.diagnostic({ ref: diagnosticRef(roomId), event, count: safeCount, marker: safeMarker }); }
     catch { /* diagnostic output must never change signaling behavior */ }
