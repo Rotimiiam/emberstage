@@ -19,6 +19,29 @@ no independent redirect override. Use separate account-login apps/credentials
 from streaming integrations. `GOOGLE_*`, `NANGO_*`, broadcast `TWITCH_*`, and
 broadcast `FACEBOOK_*` do not enable these endpoints.
 
+### Google setup checkpoint — 30 November 2026
+
+The separate **Emberstage account sign-in** web client was created in personal
+project `warm-access-516307-a6`:
+`743673482671-03qrb6e8s91ltg1inr793nmiqp6j5b20.apps.googleusercontent.com`.
+It uses the account Google callback above, not Nango's callback.
+
+Its pair was transferred encrypted into exclusive root-only staging on the
+existing portal host and returned `STAGED`. It is **not activated** in
+`runtime.env`; account-provider OAuth and callback acceptance remain untested.
+The existing YouTube/Nango client and credentials were not changed.
+
+The reviewed staging helper is bound to live release `8674b919…`, with source
+SHA256 `1535ad21c15573df38f3a203ee29e10f10ff5789af1451f6dbfcc94a270ee616`.
+Google's arm/consume is completed and must not replay. Its earlier `c15f452c…`
+arm stopped at the dependency-ordering guard before creating operation, key,
+state, or destination. The correction preserves the dependency pin and uses
+the static deployer's **Path-component ordering**, not serialized-string order.
+
+Facebook creation awaits owner password confirmation; Twitch app registration
+awaits owner 2FA. Neither account-provider secret has been staged. Backend
+`afa3f31` and approved controls `8645baa` are pushed, not deployed.
+
 Public `GET /api/auth/config` exposes `google`, `facebook`, `twitch`, each with
 `enabled`, `startUrl`, and `signupUrl`. No client secret or provider token is
 returned. Sign in navigates to `/api/auth/PROVIDER/start`; sign up navigates to
