@@ -56,10 +56,28 @@ routes are exposed; default token, reset and GET-confirmation routes are closed.
   blocked to prevent old-code rollback reviving that identity. No linking UI was
   added.
 - Google uses maintained generic OIDC signature/issuer/audience/nonce validation
-  plus strict claim checks, not the native decoded-token callback. Facebook rejects
-  ID-token login and retains maintained app/subject validation. Twitch uses the
-  maintained generic S256 flow and validated client/subject/scope. OAuth tokens
-  are omitted on account creation and update and prohibited by SQL constraints.
+   plus strict claim checks, not the native decoded-token callback. Facebook rejects
+   ID-token login and retains maintained app/subject validation. Twitch uses the
+   maintained generic S256 flow and validated client/subject/scope. OAuth tokens
+   are omitted on account creation and update and prohibited by SQL constraints.
+- Provider transport uses documented generic OAuth token hooks, maintained token
+  builders/parsers and `jose.customFetch`. A private Undici 7.30.2 dispatcher bounds
+  the whole operation to 15 seconds, headers to 16 KiB, and wire/decoded responses
+  to 64 KiB. Redirects and unconfigured endpoints are refused. Google uses a cached
+  fixed-endpoint JWKS configured on the original generic provider object through
+  the public plugin initialization hook; startup discovery is not used. No global
+  fetch or dispatcher is changed, including SES, Nango and metadata traffic.
+- Starts retain a server-owned provider binding in framework state. Token hooks
+  require that binding before network access. A bounded synchronous in-flight
+  state claim closes the SDK's concurrent callback race before the first await;
+  the database still rejects later replay. This gate requires the deployed
+  single-process Node service, not multiple auth workers. Node 24 is required for
+  the verified transport behavior.
+
+The added transport/state regressions passed 43 targeted checks on Node 24.22.1.
+Google and Facebook's new callbacks were saved and verified by fresh console
+readbacks, preserving their old callbacks and existing credentials. Production
+rollout is authorized, but no framework activation has occurred yet.
 
 Local Node 24.22.1 checks passed: 73 auth/import/router/business checks, 49
 existing camera checks and the new pending-owner camera denial. The final
@@ -82,11 +100,12 @@ Before any live cutover:
    credential staging. Twitch registration/activation remains a separate task.
 4. Verify real provider completion and SES acceptance. Synthetic provider tests
    do not prove those outcomes. Facebook remains app-role-only.
-5. Review provider HTTP resource limits: the SDK token exchange refuses redirects,
-   but it does not reproduce the old whole-exchange 15-second / 64-KiB caps. No
-   global fetch monkeypatch, SDK fork or unreviewed workaround is installed.
-6. Obtain separate cutover authorization, including web re-login impact and the
-   resolved transport policy. Local implementation does not authorize deployment.
+5. Independently review the supported bounded transport and exact deployment
+   payload; repeat the guest proof on the pinned Node 24.22.3 production runtime.
+   Local transport checks do not replace the isolated guest rehearsal.
+6. Retain the separate cutover authorization and web re-login boundary. The owner
+   authorized rollout on 30 November 2026; activation still requires its safety
+   gates. Local implementation alone does not authorize deployment.
 
 ## Provider apps
 

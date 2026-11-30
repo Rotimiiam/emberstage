@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { hashPassword } from 'better-auth/crypto';
 import { createAuthSchema } from '../src/auth-schema.js';
 import { createAccountAuthOptions, createAccountAuthRuntime, verifyAccountPassword,
-  googleProfilePolicy, twitchUserInfo, stripOAuthTokens, installAccountAuth } from '../src/account-auth.js';
+  googleProfilePolicy, twitchUserInfo, facebookUserInfo, stripOAuthTokens, installAccountAuth } from '../src/account-auth.js';
 import { authTransactionOpen, assertAppWriteAllowed, runWithAppWriteContext,
   appWriteWasBlocked } from '../src/auth-write-fence.js';
 
@@ -166,24 +166,32 @@ test('Google email authority distinguishes Gmail/HD from third-party verified cl
 test('Twitch uses fixed maintained generic PKCE exchange and client-bound identity hook', async () => {
   const database = fixture();
   try {
+    const verifier = 'v'.repeat(64);
+    let tokenExchanges = 0, expectedVerifier;
+    globalThis.fetch = async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (request.url === 'https://id.twitch.tv/oauth2/validate') return Response.json({ client_id: 'synthetic-client', user_id: 'subject', expires_in: 3600, scopes: ['user:read:email'] });
+      if (request.url === 'https://api.twitch.tv/helix/users') return Response.json({ data: [{ id: 'subject', email: 'fixture@example.invalid' }] });
+      assert.equal(request.url, 'https://id.twitch.tv/oauth2/token');
+      tokenExchanges++;
+      const body = new URLSearchParams(await request.text());
+      assert.equal(crypto.createHash('sha256').update(body.get('code_verifier')).digest('base64url'), expectedVerifier);
+      assert.equal(body.get('client_secret'), 'synthetic-client-secret');
+      return Response.json({ access_token: 'synthetic-token', expires_in: 3600, token_type: 'bearer' });
+    };
     const runtime = createAccountAuthRuntime({ database, settings: { ...settings,
       AUTH_TWITCH_CLIENT_ID: 'synthetic-client', AUTH_TWITCH_CLIENT_SECRET: 'synthetic-client-secret' } });
     const provider = (await runtime.auth.$context).socialProviders.find(provider => provider.id === 'twitch');
-    const verifier = 'v'.repeat(64);
     const url = await provider.createAuthorizationURL({ state: 'synthetic-state', codeVerifier: verifier, redirectURI: origin + '/api/auth/callback/twitch' });
     assert.equal(url.origin, 'https://id.twitch.tv');
     assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
     assert.equal(url.searchParams.get('code_challenge'), crypto.createHash('sha256').update(verifier).digest('base64url'));
     assert.equal(url.searchParams.get('scope'), 'user:read:email');
-    globalThis.fetch = async (input, init) => {
-      const request = input instanceof Request ? input : new Request(input, init);
-      assert.equal(request.url, 'https://id.twitch.tv/oauth2/token');
-      const body = new URLSearchParams(await request.text());
-      assert.equal(body.get('code_verifier'), verifier);
-      assert.equal(body.get('client_secret'), 'synthetic-client-secret');
-      return Response.json({ access_token: 'synthetic-token', expires_in: 3600, token_type: 'bearer' });
-    };
-    await provider.validateAuthorizationCode({ code: 'synthetic-code', codeVerifier: verifier, redirectURI: origin + '/api/auth/callback/twitch' });
+    const start = await runtime.call(req(), '/sign-in/social', { provider: 'twitch', callbackURL: origin + '/app', disableRedirect: true });
+    const started = new URL((await start.json()).url);
+    expectedVerifier = started.searchParams.get('code_challenge');
+    await runtime.call(req(cookiesOf(start), '/api/auth/callback/twitch?code=synthetic-code&state=' + started.searchParams.get('state')), '/callback/twitch');
+    assert.equal(tokenExchanges, 1);
     globalThis.fetch = denyFetch;
     const valid = { client_id: 'synthetic-client', user_id: 'subject', expires_in: 3600, scopes: ['user:read:email'] };
     let count = 0;
@@ -229,10 +237,7 @@ test('originless provider navigation maps to a same-origin framework POST only a
     AUTH_GOOGLE_CLIENT_SECRET: 'synthetic-navigation-secret' };
   const routes = new Map();
   globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    assert.equal(request.url, 'https://accounts.google.com/.well-known/openid-configuration');
-    return Response.json({ issuer: 'https://accounts.google.com', jwks_uri: 'https://www.googleapis.com/oauth2/v3/certs',
-      id_token_signing_alg_values_supported: ['RS256'] });
+    throw new Error('INIT_OR_AUTHORIZATION_MUST_NOT_FETCH');
   };
   try {
     const runtime = createAccountAuthRuntime({ database, settings: providerSettings });
@@ -263,6 +268,8 @@ test('maintained generic Google callback verifies signatures/nonces and binds ex
   let expectedNonce;
   let claimOverrides = {};
   let omitIdToken = false;
+  let facebookExchanges = 0;
+  let googleExchanges = 0;
   const jwt = () => {
     const header = Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'synthetic-key' })).toString('base64url');
     const claims = Buffer.from(JSON.stringify({ iss: 'https://accounts.google.com', aud: 'synthetic-google-client',
@@ -275,11 +282,13 @@ test('maintained generic Google callback verifies signatures/nonces and binds ex
   };
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
-    if (request.url === 'https://accounts.google.com/.well-known/openid-configuration') return Response.json({
-      issuer: 'https://accounts.google.com', jwks_uri: 'https://www.googleapis.com/oauth2/v3/certs',
-      id_token_signing_alg_values_supported: ['RS256'] });
+    if (request.url === 'https://graph.facebook.com/v25.0/oauth/access_token') {
+      facebookExchanges++;
+      return Response.json({ access_token: 'synthetic-facebook-token' });
+    }
     if (request.url === 'https://www.googleapis.com/oauth2/v3/certs') return Response.json({ keys: [jwk] });
     assert.equal(request.url, 'https://oauth2.googleapis.com/token');
+    googleExchanges++;
     const body = new URLSearchParams(await request.text());
     assert.ok(body.get('code_verifier'));
     return Response.json({ access_token: 'synthetic-access', refresh_token: 'synthetic-refresh',
@@ -288,7 +297,8 @@ test('maintained generic Google callback verifies signatures/nonces and binds ex
   try {
     const password = await seed(database);
     const runtime = createAccountAuthRuntime({ database, settings: { ...settings,
-      AUTH_GOOGLE_CLIENT_ID: 'synthetic-google-client', AUTH_GOOGLE_CLIENT_SECRET: 'synthetic-google-secret' } });
+      AUTH_GOOGLE_CLIENT_ID: 'synthetic-google-client', AUTH_GOOGLE_CLIENT_SECRET: 'synthetic-google-secret',
+      AUTH_FACEBOOK_CLIENT_ID: 'synthetic-facebook-client', AUTH_FACEBOOK_CLIENT_SECRET: 'synthetic-facebook-secret' } });
     const first = await login(runtime, password), firstCookie = cookiesOf(first);
     const second = await login(runtime, password), secondCookie = cookiesOf(second);
     async function start(path, cookie) {
@@ -304,6 +314,23 @@ test('maintained generic Google callback verifies signatures/nonces and binds ex
       return runtime.call(req(cookie, '/api/auth/callback/google?code=synthetic-code&state=' + encodeURIComponent(flow.state)), '/callback/google');
     }
     assert.equal((await runtime.call(req(), '/link-social', { provider: 'google' })).status, 401);
+    // Deliberately bypass the APP-owned start wrapper for this negative only:
+    // SDK state without our provider binding must never reach token exchange.
+    const unboundStart = await runtime.auth.handler(new Request(origin + '/api/auth/sign-in/social', {
+      method: 'POST', headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ provider: 'google', callbackURL: origin + '/app', disableRedirect: true }),
+    }));
+    assert.equal(unboundStart.status, 200);
+    const unboundURL = new URL((await unboundStart.json()).url);
+    const beforeUnbound = googleExchanges;
+    const unboundCallback = await callback({ state: unboundURL.searchParams.get('state'), cookie: cookiesOf(unboundStart) });
+    assert.notEqual(unboundCallback.headers.get('location'), origin + '/app');
+    assert.equal(googleExchanges, beforeUnbound, 'missing APP provider binding refuses before token fetch');
+    const wrongProvider = await start('/link-social', firstCookie);
+    const crossProvider = await runtime.call(req(wrongProvider.cookie,
+      '/api/auth/callback/facebook?code=synthetic-code&state=' + encodeURIComponent(wrongProvider.state)), '/callback/facebook');
+    assert.notEqual(crossProvider.headers.get('location'), origin + '/app');
+    assert.equal(facebookExchanges, 0, 'Google state cannot authorize any Facebook token exchange');
     const implicit = await start('/sign-in/social', '');
     assert.notEqual((await callback(implicit)).headers.get('location'), origin + '/app');
     assert.equal(database.prepare("SELECT count(*) AS n FROM auth_accounts WHERE provider_id='google'").get().n, 0);
@@ -320,10 +347,10 @@ test('maintained generic Google callback verifies signatures/nonces and binds ex
     invalidSignature = false;
     assert.equal(database.prepare("SELECT count(*) AS n FROM auth_accounts WHERE provider_id='google'").get().n, 0);
 
-    for (const invalidClaims of [{ nonce: 'wrong-nonce' }, { iss: 'https://other.invalid' },
+    for (const invalidClaims of [{ nonce: undefined }, { nonce: 'wrong-nonce' }, { iss: 'https://other.invalid' },
       { aud: 'other-client' }, { azp: 'other-client' }, { aud: ['synthetic-google-client', 'other-client'] },
       { exp: Math.floor(Date.now() / 1000) - 60 }, { iat: undefined }, { iat: '123' },
-      { iat: Math.floor(Date.now() / 1000) + 3600 }, { exp: undefined }, { exp: '9999999999' },
+      { iat: Math.floor(Date.now() / 1000) + 3600 }, { iat: Math.floor(Date.now() / 1000) - 3601 }, { exp: undefined }, { exp: '9999999999' },
       { nbf: Math.floor(Date.now() / 1000) + 3600 }, { sub: '' }]) {
       const attempt = await start('/link-social', firstCookie);
       claimOverrides = invalidClaims;
@@ -338,7 +365,7 @@ test('maintained generic Google callback verifies signatures/nonces and binds ex
 
     // Different provider email is allowed only in this explicit, fresh,
     // exact-session-bound link; the local identity and policy remain unchanged.
-    claimOverrides = { email: 'other-owned@gmail.com' };
+    claimOverrides = { email: 'other-owned@gmail.com', iss: 'accounts.google.com' };
 
     const flow = await start('/link-social', firstCookie);
     assert.equal((await callback(flow)).headers.get('location'), origin + '/app');
@@ -352,6 +379,15 @@ test('maintained generic Google callback verifies signatures/nonces and binds ex
     assert.equal(database.prepare('SELECT email_verified_at FROM users').get().email_verified_at, null);
     assert.equal(database.prepare('SELECT workspace_id FROM memberships').get().workspace_id, 'w_synthetic');
     assert.notEqual((await callback(flow)).headers.get('location'), origin + '/app', 'state is one-use');
+    const simultaneous = await start('/sign-in/social', '');
+    const outcomes = await Promise.all([callback(simultaneous), callback(simultaneous)]);
+    assert.equal(outcomes.filter(response => response.headers.get('location') === origin + '/app').length, 1);
+    assert.equal(database.prepare("SELECT count(*) AS n FROM auth_accounts WHERE provider_id='google'").get().n, 1);
+    for (const query of ['', '?state=', '?state=x&state=y', '?state=bad%20state']) {
+      const malformed = await runtime.call(req('', '/api/auth/callback/google' + query), '/callback/google');
+      assert.equal(malformed.status, 400);
+      assert.deepEqual(await malformed.json(), { error: 'AUTH_REQUEST_FAILED' });
+    }
     database.exec("DELETE FROM auth_accounts WHERE provider_id='credential'");
     const unlinkLast = await runtime.call(req(firstCookie), '/unlink-account', { providerId: 'google' });
     assert.equal(unlinkLast.status, 400);
@@ -567,16 +603,16 @@ test('validated known Twitch subject can retain stored email when provider omits
   } finally { globalThis.fetch = denyFetch; database.close(); }
 });
 
-test('native app/subject-validated Facebook can retain only an existing identity email when profile omits it', async () => {
+test('bounded generic app/subject-validated Facebook can retain only an existing identity email when profile omits it', async () => {
   const database = fixture();
   let subject = 'known-facebook-subject', providedEmail;
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
     assert.equal(url.origin, 'https://graph.facebook.com');
-    if (url.pathname === '/debug_token') return Response.json({ data: {
+    if (url.pathname === '/v25.0/debug_token') return Response.json({ data: {
       is_valid: true, app_id: 'synthetic-facebook-client', user_id: subject } });
-    assert.equal(url.pathname, '/me');
+    assert.equal(url.pathname, '/v25.0/me');
     return Response.json({ id: subject, name: 'Synthetic Facebook', email: providedEmail,
       picture: { data: { url: 'https://image.invalid/synthetic' } } });
   };
@@ -588,6 +624,10 @@ test('native app/subject-validated Facebook can retain only an existing identity
     const runtime = createAccountAuthRuntime({ database, settings: { ...settings,
       AUTH_FACEBOOK_CLIENT_ID: 'synthetic-facebook-client', AUTH_FACEBOOK_CLIENT_SECRET: 'synthetic-facebook-secret' } });
     const provider = (await runtime.auth.$context).socialProviders.find(provider => provider.id === 'facebook');
+    const authorization = await provider.createAuthorizationURL({ state: 'synthetic', codeVerifier: 'v'.repeat(64), redirectURI: origin + '/api/auth/callback/facebook' });
+    assert.equal(authorization.pathname, '/v25.0/dialog/oauth');
+    assert.equal(authorization.searchParams.has('code_challenge'), false);
+    assert.equal(await provider.getUserInfo({ accessToken: 'synthetic-token', idToken: 'limited-login' }), null);
     const result = await provider.getUserInfo({ accessToken: 'synthetic-token' });
     assert.equal(result.user.email, 'mixedcase@example.invalid');
     assert.equal(result.user.emailVerified, false);
@@ -598,6 +638,29 @@ test('native app/subject-validated Facebook can retain only an existing identity
     providedEmail = 'invalid@@example.invalid';
     assert.equal(await provider.getUserInfo({ accessToken: 'synthetic-token' }), null);
   } finally { globalThis.fetch = denyFetch; database.close(); }
+});
+
+test('Facebook opaque binding rejects invalid app/subject but preserves native zero-expiry policy', async () => {
+  const valid = { is_valid: true, app_id: 'client', user_id: 'subject', expires_at: 0 };
+  const fetcher = (debug = valid, profile = { id: 'subject', email: 'fixture@example.invalid' }) => async input => {
+    const url = new URL(input);
+    assert.equal(url.origin, 'https://graph.facebook.com');
+    if (url.pathname === '/v25.0/debug_token') {
+      assert.deepEqual([...url.searchParams.keys()].sort(), ['access_token', 'input_token']);
+      assert.equal(url.searchParams.get('access_token'), 'client|secret');
+      return { data: { data: debug } };
+    }
+    assert.equal(url.pathname, '/v25.0/me');
+    assert.deepEqual([...url.searchParams.keys()].sort(), ['access_token', 'fields']);
+    return { data: profile };
+  };
+  const hook = facebookUserInfo('client', 'secret', 'v25.0', fetcher());
+  assert.equal((await hook({ accessToken: 'opaque' })).emailVerified, false);
+  for (const invalid of [{ ...valid, is_valid: false }, { ...valid, is_valid: 'true' },
+    { ...valid, app_id: 'other' }, { ...valid, user_id: '' }, { ...valid, user_id: 123 }]) {
+    assert.equal(await facebookUserInfo('client', 'secret', 'v25.0', fetcher(invalid))({ accessToken: 'opaque' }), null);
+  }
+  assert.equal(await facebookUserInfo('client', 'secret', 'v25.0', fetcher(valid, { id: 'other', email: 'fixture@example.invalid' }))({ accessToken: 'opaque' }), null);
 });
 
 test('open native auth transaction isolates uncommitted user and fails application writers fast', async () => {

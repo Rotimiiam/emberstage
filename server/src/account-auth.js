@@ -4,9 +4,9 @@ import { betterAuth } from 'better-auth';
 import { verifyPassword } from 'better-auth/crypto';
 import { genericOAuth } from 'better-auth/plugins';
 import { getOAuthState, getSessionFromCtx } from 'better-auth/api';
-import { facebook as facebookProvider } from 'better-auth/social-providers';
 import { betterFetch } from '@better-fetch/fetch';
-import { decodeJwt } from 'jose';
+import { decodeJwt, createRemoteJWKSet, customFetch } from 'jose';
+import { createProviderTransport } from './provider-transport.js';
 import { config } from './config.js';
 import { authModels, assertAuthReady, LEGACY_PASSWORD_PREFIX } from './auth-schema.js';
 import { createProvisionedAuthDatabase } from './auth-database.js';
@@ -108,14 +108,40 @@ export async function stripOAuthTokens(data) {
     accessTokenExpiresAt: null, refreshTokenExpiresAt: null } };
 }
 
+export function facebookUserInfo(clientId, clientSecret, version = 'v25.0', fetcher = betterFetch, knownIdentityEmail = () => null) {
+  return async tokens => {
+    if (!tokens.accessToken || tokens.idToken) return null;
+    const options = { redirect: 'error', retry: 0 };
+    const debug = new URL(`https://graph.facebook.com/${version}/debug_token`);
+    debug.searchParams.set('input_token', tokens.accessToken);
+    debug.searchParams.set('access_token', `${clientId}|${clientSecret}`);
+    const validation = await fetcher(debug.href, options);
+    const valid = validation.data?.data;
+    if (validation.error || valid?.is_valid !== true || valid.app_id !== clientId ||
+        typeof valid.user_id !== 'string' || !valid.user_id || valid.user_id.length > 255) return null;
+    const me = new URL(`https://graph.facebook.com/${version}/me`);
+    me.searchParams.set('fields', 'id,name,email,picture');
+    me.searchParams.set('access_token', tokens.accessToken);
+    const result = await fetcher(me.href, options);
+    const profile = result.data;
+    if (result.error || profile?.id !== valid.user_id) return null;
+    const provided = normalizeEmail(profile.email);
+    if (profile.email !== undefined && profile.email !== null && profile.email !== '' && !provided) return null;
+    const email = provided || normalizeEmail(await knownIdentityEmail(valid.user_id));
+    return email ? { id: valid.user_id, email, name: profile.name || valid.user_id, emailVerified: false } : null;
+  };
+}
+
 export function createAccountAuthOptions({ database, schemaOptions = authModels, settings = config, databaseHooks = {},
-  passwordHash, transactionalProvisioning = false, policyConnection }) {
+  passwordHash, transactionalProvisioning = false, policyConnection, providerTransport }) {
   const origin = authOrigin(settings);
   const google = providerSettings('google', settings);
   const facebook = providerSettings('facebook', settings);
   const twitch = providerSettings('twitch', settings);
-  const opaqueFacebook = facebook ? facebookProvider({ ...facebook,
-    mapProfileToUser: profile => ({ email: normalizeEmail(profile.email), emailVerified: false }) }) : null;
+  const version = settings.AUTH_FACEBOOK_API_VERSION || 'v25.0';
+  if (!/^v\d{1,3}\.0$/.test(version)) throw new Error('AUTH_CONFIGURATION_REQUIRED');
+  const transport = providerTransport || createProviderTransport({ facebookVersion: version });
+  const fetcher = (url, options) => betterFetch(url, { ...options, customFetchImpl: transport.fetch });
   const knownEmail = (provider, subject) => {
     if (!['facebook', 'twitch'].includes(provider) || typeof subject !== 'string' || !subject || subject.length > 255) return null;
     const issuer = provider === 'facebook' ? 'https://www.facebook.com' : 'https://id.twitch.tv';
@@ -123,10 +149,10 @@ export function createAccountAuthOptions({ database, schemaOptions = authModels,
       WHERE a.provider_id=? AND a.account_id=? AND a.issuer=?`).get(provider, subject, issuer)?.auth_email);
   };
   const genericProviders = [
-    ...(google ? [{ ...google, providerId: 'google', pkce: true, requireIdTokenVerification: true,
-      discoveryUrl: 'https://accounts.google.com/.well-known/openid-configuration',
+    ...(google ? [{ ...google, providerId: 'google', pkce: true,
       authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth', tokenUrl: 'https://oauth2.googleapis.com/token',
-      userInfoUrl: 'https://openidconnect.googleapis.com/v1/userinfo', scopes: ['openid', 'email', 'profile'],
+      scopes: ['openid', 'email', 'profile'], accountSubject: ({ profile }) => profile.sub,
+      getToken: transport.getToken({ ...google, providerId: 'google', tokenUrl: 'https://oauth2.googleapis.com/token', pkce: true }),
       // Generic OAuth verifies signature/claims/nonce BEFORE this supported
       // profile hook. Refuse the otherwise allowed missing-ID-token userinfo
       // fallback; decode only with the maintained library after that boundary.
@@ -134,7 +160,7 @@ export function createAccountAuthOptions({ database, schemaOptions = authModels,
         if (!tokens.idToken) return null;
         const profile = decodeJwt(tokens.idToken);
         const now = Date.now() / 1000;
-        if (!Number.isFinite(profile.iat) || !Number.isFinite(profile.exp) || profile.iat > now + 60 ||
+        if (!Number.isFinite(profile.iat) || !Number.isFinite(profile.exp) || profile.iat > now + 60 || now - profile.iat > 3600 ||
             profile.iat >= profile.exp || profile.exp <= now ||
             (profile.nbf !== undefined && (!Number.isFinite(profile.nbf) || profile.nbf > now)) ||
             typeof profile.sub !== 'string' || !profile.sub || profile.sub.length > 255) return null;
@@ -145,7 +171,13 @@ export function createAccountAuthOptions({ database, schemaOptions = authModels,
       mapProfileToUser: googleProfilePolicy }] : []),
     ...(twitch ? [{ ...twitch, providerId: 'twitch', pkce: true,
       authorizationUrl: 'https://id.twitch.tv/oauth2/authorize', tokenUrl: 'https://id.twitch.tv/oauth2/token',
-      scopes: ['user:read:email'], getUserInfo: twitchUserInfo(twitch.clientId, betterFetch, subject => knownEmail('twitch', subject)) }] : []),
+      getToken: transport.getToken({ ...twitch, providerId: 'twitch', tokenUrl: 'https://id.twitch.tv/oauth2/token', pkce: true }),
+      scopes: ['user:read:email'], getUserInfo: twitchUserInfo(twitch.clientId, fetcher, subject => knownEmail('twitch', subject)) }] : []),
+    ...(facebook ? [{ ...facebook, providerId: 'facebook', pkce: false,
+      authorizationUrl: `https://www.facebook.com/${version}/dialog/oauth`, tokenUrl: `https://graph.facebook.com/${version}/oauth/access_token`,
+      scopes: ['email', 'public_profile'],
+      getToken: transport.getToken({ ...facebook, providerId: 'facebook', tokenUrl: `https://graph.facebook.com/${version}/oauth/access_token`, pkce: false }),
+      getUserInfo: facebookUserInfo(facebook.clientId, facebook.clientSecret, version, fetcher, subject => knownEmail('facebook', subject)) }] : []),
   ];
   return {
     ...schemaOptions, database, baseURL: origin, basePath: '/api/auth', secret: settings.AUTH_SECRET,
@@ -187,20 +219,21 @@ export function createAccountAuthOptions({ database, schemaOptions = authModels,
     advanced: { useSecureCookies: settings.IS_PROD, database: { generateId: ({ model }) =>
       `${model === 'user' ? 'u_' : 'a_'}${crypto.randomBytes(24).toString('hex')}` },
       cookies: { session_token: { name: 'session_id', attributes: { httpOnly: true, sameSite: 'lax', path: '/' } } } },
-    socialProviders: {
-      // The pinned native callback JWT profile path only decodes. This portal
-      // exposes opaque Facebook authorization-code login, not Limited Login.
-      ...(facebook ? { facebook: { ...facebook, getUserInfo: async tokens => {
-        if (tokens.idToken) return null;
-        const result = await opaqueFacebook.getUserInfo(tokens);
-        if (!result?.user || !result.data) return null;
-        const provided = result.data.email;
-        if (provided !== undefined && provided !== null && provided !== '' && !normalizeEmail(provided)) return null;
-        const email = result.user.email || knownEmail('facebook', result.data.id);
-        return email ? { ...result, user: { ...result.user, email, emailVerified: false } } : null;
-      } } } : {}),
-    },
-    plugins: genericProviders.length ? [genericOAuth({ config: genericProviders })] : [],
+    socialProviders: {},
+    plugins: genericProviders.length ? [genericOAuth({ config: genericProviders }), {
+      id: 'emberstage-provider-verification',
+      init(context) {
+        if (!google) return;
+        // Mutate the SAME object captured by genericOAuth's maintained closures.
+        const provider = context.socialProviders.find(item => item.id === 'google');
+        if (!provider) throw new Error('AUTH_CONFIGURATION_REQUIRED');
+        provider.idToken = { jwks: createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'),
+          { timeoutDuration: 15_000, [customFetch]: transport.fetch }),
+          issuer: ['https://accounts.google.com', 'accounts.google.com'], audience: google.clientId,
+          algorithms: ['RS256'], maxTokenAge: '1h' };
+        provider.requiresIdTokenNonce = true;
+      },
+    }] : [],
     experimental: { instrumentation: { enabled: false } },
     databaseHooks: { ...databaseHooks,
       user: { ...databaseHooks.user,
@@ -401,8 +434,10 @@ export function createAccountAuthRuntime({ database, filename, schemaOptions = a
   const authDatabase = createProvisionedAuthDatabase({ filename, connection: filename && filename !== ':memory:' ? undefined : database,
     reserveVerification, verificationAvailable, sendVerification });
   const connection = authDatabase.connection;
+  const providerTransport = createProviderTransport({ facebookVersion: settings.AUTH_FACEBOOK_API_VERSION || 'v25.0' });
   const auth = betterAuth(createAccountAuthOptions({ database: authDatabase.database, schemaOptions, settings, databaseHooks,
-    passwordHash: authDatabase.passwordHash, transactionalProvisioning: true, policyConnection: database }));
+    passwordHash: authDatabase.passwordHash, transactionalProvisioning: true, policyConnection: database, providerTransport }));
+  const activeCallbackStates = new Set();
   return {
     auth, authDatabase,
     async session(req) {
@@ -416,14 +451,33 @@ export function createAccountAuthRuntime({ database, filename, schemaOptions = a
       return { user, session: row };
     },
     async call(req, path, body) {
+      // Single-process service CAS before the first await. Never queue a duplicate
+      // or split the authority by provider: one state authorizes one callback.
+      let callbackKey;
+      if (path.startsWith('/callback/')) {
+        const states = new URL(req.url, 'http://localhost').searchParams.getAll('state');
+        if (states.length !== 1 || !/^[A-Za-z0-9_-]{1,512}$/.test(states[0])) {
+          return Response.json({ error: 'AUTH_REQUEST_FAILED' }, { status: 400 });
+        }
+        callbackKey = crypto.createHash('sha256').update(states[0]).digest('hex');
+        if (activeCallbackStates.has(callbackKey) || activeCallbackStates.size >= 2048) {
+          return Response.json({ error: 'AUTH_REQUEST_FAILED' }, { status: 400 });
+        }
+        activeCallbackStates.add(callbackKey);
+      }
+      try {
+      return await providerTransport.runOperation(req.signal, async signal => {
       assertReady(database);
       if (path === '/sign-up/email' && (typeof body?.password !== 'string' || body.password.length < 8 || body.password.length > 1024)) {
         return Response.json({ error: 'AUTH_REQUEST_DENIED' }, { status: 400 });
       }
+      if (path === '/sign-in/social') {
+        body = { ...body, additionalData: { emberstageProvider: body?.provider } };
+      }
       if (path === '/link-social') {
         const current = await auth.api.getSession({ headers: requestHeaders(req), query: { disableCookieCache: true, disableRefresh: true } });
         if (!current) return Response.json({ error: 'AUTH_LINK_SESSION_REQUIRED' }, { status: 401 });
-        body = { ...body, additionalData: { emberstageLinkSessionId: current.session.id } };
+        body = { ...body, additionalData: { emberstageLinkSessionId: current.session.id, emberstageProvider: body?.provider } };
       }
       const headers = requestHeaders(req);
       if (body) headers.set('content-type', 'application/json');
@@ -431,7 +485,7 @@ export function createAccountAuthRuntime({ database, filename, schemaOptions = a
       try {
         const result = await authDatabase.runRequest(path === '/sign-up/email' ? { password: body.password, workspaceName: body.workspaceName } : {}, () =>
           auth.handler(new Request(`${originOf(settings)}/api/auth${path}${query}`, {
-            method: body ? 'POST' : req.method, headers, ...(body ? { body: JSON.stringify(body) } : {}),
+            method: body ? 'POST' : req.method, headers, signal, ...(body ? { body: JSON.stringify(body) } : {}),
           })));
         if (result.businessError) {
           const response = Response.json({ error: result.businessError }, {
@@ -447,6 +501,8 @@ export function createAccountAuthRuntime({ database, filename, schemaOptions = a
         result.response.emberstageProvisioned = result.provisioned;
         return result.response;
       } catch { return Response.json({ error: 'AUTH_REQUEST_FAILED' }, { status: 503 }); }
+      });
+      } finally { if (callbackKey) activeCallbackStates.delete(callbackKey); }
     },
   };
 }
