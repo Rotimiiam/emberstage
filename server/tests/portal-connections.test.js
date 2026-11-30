@@ -5,7 +5,7 @@ import test from 'node:test';
 
 const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 
-function portal({ blocked = false, failed = false } = {}) {
+function portal({ blocked = false, failed = false, connected = true } = {}) {
   function element() {
     return {
       style: {}, children: [], textContent: '', classList: { add() {}, remove() {}, toggle() {} },
@@ -13,6 +13,8 @@ function portal({ blocked = false, failed = false } = {}) {
       set innerHTML(value) { this.children = []; this.html = value; },
       get innerHTML() { return this.html || ''; },
       setAttribute() {},
+      removeAttribute() {},
+      querySelector() { return null; },
       addEventListener() {}
     };
   }
@@ -22,6 +24,7 @@ function portal({ blocked = false, failed = false } = {}) {
   const popup = { opener: {}, closed: false, location: {}, close() { this.closed = true; } };
   const document = {
     visibilityState: 'visible',
+    querySelectorAll() { return []; },
     getElementById(id) {
       if (!nodes.has(id)) nodes.set(id, element());
       return nodes.get(id);
@@ -41,7 +44,7 @@ function portal({ blocked = false, failed = false } = {}) {
     addEventListener(name, handler) { events[name] = handler; }
   };
   let requests = 0;
-  const context = vm.createContext({ document, window, URL, URLSearchParams, clearTimeout() {}, setTimeout() {}, setInterval() {}, async mockApi(method, path) {
+  const context = vm.createContext({ document, window, location: new URL('http://portal.test/app'), sessionStorage: { getItem() { return null; } }, URL, URLSearchParams, clearTimeout() {}, setTimeout() {}, setInterval() {}, async mockApi(method, path) {
     requests++;
     order.push('api');
     if (method === 'POST') {
@@ -49,7 +52,7 @@ function portal({ blocked = false, failed = false } = {}) {
       return { url: 'http://connect.test/session' };
     }
     if (path.endsWith('/providers')) {
-      return { success: true, providers: { youtube: { connected: true } } };
+      return { success: true, providers: { youtube: { connected, connect_available: true } } };
     }
     if (path.endsWith('/providers/targets')) return [{ id: 'yt-1', provider: 'youtube', name: 'Test Channel', selected: false }];
     if (path.endsWith('/streams/setup')) return { devices: [], stream: null, destinations: [] };
@@ -116,6 +119,51 @@ test('failed connector request closes the blank tab and re-enables the button', 
   assert.equal(vm.runInContext("isBusy('provider-connect-youtube')", p.context), false);
   assert.match(p.card(), /Connector unavailable/);
   assert.equal(p.window.location.href, '/app');
+});
+
+test('OAuth notice clears only after an authoritative connected response', async () => {
+  const p = portal();
+  await p.connect();
+  assert.match(p.card(), /then return here/);
+  await p.events.focus();
+  assert.match(p.card(), />Connected</);
+  assert.doesNotMatch(p.card(), /then return here/);
+  assert.equal(vm.runInContext("state.ui.statuses['provider-youtube']", p.context), undefined);
+});
+
+test('OAuth notice clears the blocked-popup fallback link on connection', async () => {
+  const p = portal({ blocked: true });
+  await p.connect();
+  assert.match(p.card(), /Continue YouTube sign-in/);
+  await p.events.focus();
+  assert.doesNotMatch(p.card(), /Continue YouTube sign-in|connect.test/);
+});
+
+test('OAuth notice remains while the provider is not connected', async () => {
+  const p = portal({ connected: false });
+  await p.connect();
+  await p.events.focus();
+  assert.match(p.card(), /then return here/);
+  assert.equal(vm.runInContext("state.ui.statuses['provider-youtube'].oauthPending", p.context), true);
+});
+
+test('OAuth notice reconciliation preserves actual connector errors', async () => {
+  const p = portal({ failed: true });
+  await p.connect();
+  await p.events.focus();
+  assert.match(p.card(), />Connected</);
+  assert.match(p.card(), /Connector unavailable/);
+});
+
+test('OAuth notice is not restored by a late connect response after connection', async () => {
+  const p = portal();
+  vm.runInContext(`apiCall = async () => {
+    state.providers.youtube.connected = true;
+    return { url: 'http://connect.test/session' };
+  };`, p.context);
+  await p.connect();
+  assert.match(p.card(), />Connected</);
+  assert.doesNotMatch(p.card(), /then return here/);
 });
 
 function billingReturnPortal({ authenticated = true, workspaceId = 'ws-2', result = { verified: true, entitlement: { canStream: true } } } = {}) {

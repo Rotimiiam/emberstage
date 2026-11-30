@@ -1298,6 +1298,12 @@ async function fetchWorkspaceData(options, workspaceId) {
     }
     state.setup = setupResult || { ingestServer: '', devices: [], stream: null, destinations: [] };
     state.providers = providersResult?.providers || {};
+    if (providersResult?.success === true) {
+      for (const [provider, details] of Object.entries(state.providers)) {
+        const key = `provider-${provider}`;
+        if (details.connected === true && state.ui.statuses[key]?.oauthPending) clearStatus(key);
+      }
+    }
     state.providerTargets = Array.isArray(targetsResult) ? targetsResult : [];
     state.customTargets = customTargetsResult?.targets || [];
     state.billing.workspace = billingResult || null;
@@ -2325,8 +2331,10 @@ async function handleRevokeDevice(deviceId) {
 }
 
 async function handleConnectProvider(provider) {
+  const statusKey = `provider-${provider}`;
   setBusy(`provider-connect-${provider}`, true);
-  setStatus(`provider-${provider}`, 'pending', `Opening ${titleCase(provider)} connection…`);
+  setStatus(statusKey, 'pending', `Opening ${titleCase(provider)} connection…`);
+  state.ui.statuses[statusKey].oauthPending = true;
   renderChannelsPanel();
   const connectWindow = window.open('about:blank', '_blank');
   if (connectWindow) connectWindow.opener = null;
@@ -2336,14 +2344,19 @@ async function handleConnectProvider(provider) {
     if (!url) throw new Error('No connection URL was returned.');
     if (!['http:', 'https:'].includes(new URL(url).protocol)) throw new Error('Invalid connection URL.');
     if (connectWindow && !connectWindow.closed) connectWindow.location.href = url;
-    setStatus(`provider-${provider}`, 'success', `Finish ${titleCase(provider)} sign-in in the other tab, then return here.`);
-    if (!connectWindow || connectWindow.closed) {
-      setStatus(`provider-${provider}`, 'warning', 'Your browser blocked the sign-in tab. Continue using the link below.');
-      state.ui.statuses[`provider-${provider}`].connectUrl = url;
+    if (state.providers[provider]?.connected === true) {
+      clearStatus(statusKey);
+    } else {
+      setStatus(statusKey, 'success', `Finish ${titleCase(provider)} sign-in in the other tab, then return here.`);
+      if (!connectWindow || connectWindow.closed) {
+        setStatus(statusKey, 'warning', 'Your browser blocked the sign-in tab. Continue using the link below.');
+        state.ui.statuses[statusKey].connectUrl = url;
+      }
+      state.ui.statuses[statusKey].oauthPending = true;
     }
   } catch (error) {
     if (connectWindow && !connectWindow.closed) connectWindow.close();
-    setStatus(`provider-${provider}`, 'danger', apiErrorMessage(error));
+    setStatus(statusKey, 'danger', apiErrorMessage(error));
   } finally {
     setBusy(`provider-connect-${provider}`, false);
     renderChannelsPanel();
