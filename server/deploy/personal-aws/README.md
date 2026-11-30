@@ -1,5 +1,29 @@
 # Dedicated personal AWS account portal
 
+## Prepared Better Auth rollout — not activated
+
+The owner authorized Google/Facebook migration; Twitch remains disabled. The
+13-file `47e56ef` auth overlay is bound to live `331b7d81…`, not all of main.
+Payload SHA256: `a7d33c9ed5815b58f61685e99f69ae70a1c14aebea52debeee77c2d3d49dd5be`.
+Guest-built Node24.22.3 dependencies are pinned to canonical inventory
+`e7d00a9922926a0c9aac41a43c12dd333ea8ec02aaafb5ba75dbc73db1b8243f`.
+Google/Facebook retain both callback paths and existing credentials.
+
+`release-better-auth.py --execute PAYLOAD_FILE PAYLOAD_SHA256` stages only.
+Activation requires an independently reviewed controller plus the exact receipt
+from `rehearse-better-auth.py CONTROLLER_PATH PAYLOAD_SHA256 NEW_RELEASE_SHA256`.
+Keep the hash-pinned `provider-transport.test.js` beside the runner. Its 12 real
+transport tests must pass on the target Node inside private loopback; local
+checks alone cannot mint the receipt. The guest also proves migration,
+password/confirmation/CSRF, device preservation and rollback containment in
+mount/network/PID namespaces with private proc and synthetic configuration.
+
+Activation adds only an on-host `AUTH_SECRET`, permanently revokes legacy web
+sessions, and preserves the database inode and device sessions. Rollback never
+restores an older database or revives unsigned web credentials. Framework-only
+accounts or uncertain containment block rollback and leave the service stopped.
+Separate parent live verification and explicit finalization remain required.
+
 ## Live Google/Facebook account auth (2026-11-30)
 
 Owner-authorized release
