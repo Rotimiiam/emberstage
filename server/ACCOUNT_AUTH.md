@@ -38,9 +38,16 @@ arm stopped at the dependency-ordering guard before creating operation, key,
 state, or destination. The correction preserves the dependency pin and uses
 the static deployer's **Path-component ordering**, not serialized-string order.
 
-Facebook creation awaits owner password confirmation; Twitch app registration
-awaits owner 2FA. Neither account-provider secret has been staged. Backend
-`afa3f31` and approved controls `8645baa` are pushed, not deployed.
+Facebook **Emberstage Accounts**, app ID `1131786916500340`, is created but
+unpublished. Its exact account callback, privacy/terms URLs and data-deletion
+instructions URL (`https://emberstage.live/privacy#retention`) survived fresh
+reloads. The email permission Add action completed; App Review/public access
+and provider acceptance are not established. Meta requires a fresh owner login
+before secret staging can continue; no Facebook key was armed or secret staged.
+
+Twitch app registration still awaits owner 2FA. Backend `afa3f31` and approved
+controls `8645baa` are pushed, not deployed. Google staging is complete; do not
+repeat it when resuming Facebook/Twitch setup.
 
 Public `GET /api/auth/config` exposes `google`, `facebook`, `twitch`, each with
 `enabled`, `startUrl`, and `signupUrl`. No client secret or provider token is
