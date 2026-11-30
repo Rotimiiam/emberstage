@@ -22,12 +22,15 @@ test('portal serves fixed public brand and font assets with correct content type
   assert.equal(css.status, 200);
   assert.match(css.headers.get('content-type'), /^text\/css/);
   assert.match(await css.text(), /--ember-brand-/);
+  const fontBytes = new Map();
   for (const asset of ['inter-latin.woff2', 'space-grotesk-latin.woff2', 'jetbrains-mono-latin.woff2']) {
     const res = await fetch(`${base}/assets/fonts/${asset}`);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('content-type'), 'font/woff2');
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
-    assert.equal(Buffer.from(await res.arrayBuffer()).subarray(0, 4).toString(), 'wOF2');
+    const bytes = Buffer.from(await res.arrayBuffer());
+    assert.equal(bytes.subarray(0, 4).toString(), 'wOF2');
+    fontBytes.set(asset, bytes);
   }
   const notices = await fetch(`${base}/assets/fonts/LICENSES.txt`);
   assert.equal(notices.status, 200);
@@ -39,11 +42,32 @@ test('portal serves fixed public brand and font assets with correct content type
   assert.match(license, /SIL OPEN FONT LICENSE Version 1\.1/);
   const portal = await fetch(`${base}/app`);
   assert.equal(portal.headers.get('content-security-policy'), "default-src 'self' 'unsafe-inline' 'unsafe-eval';");
-  assert.doesNotMatch(await portal.text(), /fonts\.googleapis\.com|fonts\.gstatic\.com/);
+  const portalHtml = await portal.text();
+  assert.doesNotMatch(portalHtml, /\b(?:src|href)=["']https?:\/\/fonts\.(?:googleapis|gstatic)\.com/);
+  const fontScript = portalHtml.match(/<script id="portal-fonts-init">([^]*?)<\/script>/)?.[1];
+  assert.ok(fontScript);
+  assert.ok(portalHtml.indexOf('id="portal-fonts-init"') < portalHtml.indexOf('href="/app/app.css"'));
+  const embedded = JSON.parse(fontScript.match(/const fonts = (\[[^]*?\]);/)[1]);
+  assert.equal(embedded.length, 3);
+  const expectedFonts = new Map([
+    ['Inter', ['100 900', 'inter-latin.woff2']],
+    ['Space Grotesk', ['300 700', 'space-grotesk-latin.woff2']],
+    ['JetBrains Mono', ['100 800', 'jetbrains-mono-latin.woff2']]
+  ]);
+  for (const [family, weight, encoded] of embedded) {
+    const expected = expectedFonts.get(family);
+    assert.ok(expected);
+    assert.equal(weight, expected[0]);
+    assert.deepEqual(Buffer.from(encoded, 'base64'), fontBytes.get(expected[1]));
+    expectedFonts.delete(family);
+  }
+  assert.equal(expectedFonts.size, 0);
+  assert.ok(fontScript.includes(license.trim()), 'embedded fonts carry their unchanged copyright and OFL notices');
   const portalCss = await (await fetch(`${base}/app/app.css`)).text();
   for (const family of ['Inter', 'Space Grotesk', 'JetBrains Mono']) {
-    assert.ok(portalCss.includes(`font-family: '${family}'`));
+    assert.ok(portalCss.includes(`"${family}"`));
   }
+  assert.doesNotMatch(portalCss, /@font-face|url\([^)]*\/assets\/fonts\//);
   for (const forbidden of ['/assets/brand/missing.svg', '/assets/brand/../../server/.env', '/assets/css/../js/private.js', '/assets/fonts/missing.woff2', '/assets/fonts/../../../server/.env']) {
     assert.equal((await fetch(base + forbidden)).status, 404);
   }

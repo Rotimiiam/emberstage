@@ -1,27 +1,5 @@
-/* Same-origin fonts preserve the portal CSP. Notices: /assets/fonts/LICENSES.txt. */
-@font-face {
-  font-family: 'Inter';
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-  src: url('/assets/fonts/inter-latin.woff2') format('woff2');
-}
-
-@font-face {
-  font-family: 'Space Grotesk';
-  font-style: normal;
-  font-weight: 300 700;
-  font-display: swap;
-  src: url('/assets/fonts/space-grotesk-latin.woff2') format('woff2');
-}
-
-@font-face {
-  font-family: 'JetBrains Mono';
-  font-style: normal;
-  font-weight: 100 800;
-  font-display: swap;
-  src: url('/assets/fonts/jetbrains-mono-latin.woff2') format('woff2');
-}
+/* Exact fonts and SIL OFL notices are embedded in app.html as FontFace buffers.
+   No font-file requests, data: allowance, or CSP change is required. */
 
 :root {
   --bg-deep: #f8f9ff;
