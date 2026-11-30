@@ -228,7 +228,7 @@ test('frontend: verified expired payment does not falsely announce active Pro', 
   assert.doesNotMatch(vm.runInContext('state.ui.statuses.billing.message', context), /Pro access is active/);
 });
 
-test('frontend: compact auth modes preserve workspace field and hide unavailable OAuth methods', () => {
+test('frontend: compact auth modes preserve workspace fields and disable unavailable account controls', () => {
   const { document, window, localStorage } = createMockDOM();
   const context = vm.createContext({ document, window, localStorage, console, URL, URLSearchParams });
   vm.runInContext(fs.readFileSync(appJsPath, 'utf8'), context);
@@ -240,8 +240,12 @@ test('frontend: compact auth modes preserve workspace field and hide unavailable
   vm.runInContext('renderAuthView()', context);
   assert.equal(document.getElementById('auth-title').textContent, 'Welcome back');
   assert.equal(document.getElementById('workspace-group').style.display, 'none');
-  assert.equal(document.getElementById('auth-methods').hidden, true);
-  assert.equal(document.getElementById('auth-divider').hidden, true);
+  assert.equal(document.getElementById('auth-methods').hidden, false);
+  assert.equal(document.getElementById('auth-divider').hidden, false);
+  for (const provider of ['google', 'facebook', 'twitch']) {
+    assert.equal(document.getElementById(`${provider}-auth-button`).disabled, true);
+    assert.match(document.getElementById(`${provider}-auth-reason`).textContent, /unavailable/);
+  }
 
   vm.runInContext('state.isRegisterMode = true; renderAuthView()', context);
   assert.equal(document.getElementById('workspace-group').style.display, 'block');
@@ -254,6 +258,9 @@ test('frontend: compact auth modes preserve workspace field and hide unavailable
   assert.equal(document.getElementById('auth-divider').hidden, false);
   auth0.style.display = 'none';
   vm.runInContext('updateAuthMethodsVisibility()', context);
+  assert.equal(document.getElementById('auth-methods').hidden, false);
+  assert.equal(document.getElementById('auth-divider').hidden, false);
+  vm.runInContext('state.user = { emailVerificationRequired: true }; renderAuthView()', context);
   assert.equal(document.getElementById('auth-methods').hidden, true);
   assert.equal(document.getElementById('auth-divider').hidden, true);
 });

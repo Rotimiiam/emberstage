@@ -803,6 +803,77 @@ let registerMailSent = null;
 let confirmBusy = false;
 let authNotice = null;
 let verifiedEmail = '';
+const ACCOUNT_AUTH_PROVIDERS = ['google', 'facebook', 'twitch'];
+let accountAuthConfig = {};
+let accountAuthPending = '';
+let accountAuthNavigationTimer = null;
+const ACCOUNT_AUTH_NOTICES = Object.freeze({
+  AUTH_SIGNUP_REQUIRED: 'No account uses this sign-in yet. Choose Create an account, then continue with your provider.',
+  AUTH_EXISTING_SIGNIN_REQUIRED: 'An account with this email already exists. Use its existing sign-in method.',
+  AUTH_EMAIL_REQUIRED: 'Your provider did not share an email address. Allow email access, or create an account with email.',
+  AUTH_PROVIDER_DENIED: 'Sign-in was cancelled. You can try again.',
+  AUTH_PROVIDER_FAILED: 'Provider sign-in could not be completed. Try again.',
+  AUTH_CALLBACK_INVALID: 'This sign-in request expired or could not be verified. Try again.',
+  AUTH_SIGNOUT_REQUIRED: 'Sign out of your current account before choosing another sign-in method.',
+  AUTH_PROVIDER_UNAVAILABLE: 'This sign-in method is unavailable right now. Use another available method.',
+  AUTH_RATE_LIMITED: 'Too many sign-in attempts. Try again shortly.',
+  AUTH_BUSY: 'Sign-in is busy right now. Try again shortly.',
+  VERIFICATION_EMAIL_UNAVAILABLE: 'Confirmation email is unavailable right now. Try again later.',
+  VERIFICATION_EMAIL_SEND_FAILED: 'We could not send the confirmation email. Use Resend confirmation.',
+  VERIFICATION_EMAIL_RATE_LIMITED: 'You can request another confirmation later.'
+});
+
+function takeAccountAuthNoticeFromLocation() {
+  const search = new URLSearchParams(window.location?.search || '');
+  if (!search.has('error')) return;
+  const marker = search.getAll('error').length === 1 ? search.get('error') : '';
+  if (Object.hasOwn(ACCOUNT_AUTH_NOTICES, marker)) authNotice = { type: 'danger', message: ACCOUNT_AUTH_NOTICES[marker] };
+  // Never reflect or retain provider error descriptions in the address bar.
+  search.delete('error');
+  search.delete('error_description');
+  const query = search.toString();
+  window.history?.replaceState({}, '', `${window.location.pathname || '/app'}${query ? `?${query}` : ''}${window.location.hash || ''}`);
+}
+
+function accountProviderReady(provider) {
+  const entry = accountAuthConfig[provider];
+  return entry?.enabled === true && entry.startUrl === `/api/auth/${provider}/start` &&
+    entry.signupUrl === `/api/auth/${provider}/start?intent=signup`;
+}
+
+function resetAccountAuthPending() {
+  if (accountAuthNavigationTimer !== null) window.clearTimeout(accountAuthNavigationTimer);
+  accountAuthNavigationTimer = null;
+  accountAuthPending = '';
+  const submit = document.getElementById('auth-submit-btn');
+  if (submit) submit.disabled = state.ui.authPending;
+  updateAuthMethodsVisibility();
+}
+
+function startAccountAuth(provider) {
+  const mode = authCardMode();
+  if (!ACCOUNT_AUTH_PROVIDERS.includes(provider) || !accountProviderReady(provider) ||
+      !['signin', 'register'].includes(mode) || state.user || state.ui.sessionChecking ||
+      state.ui.startupHold || state.ui.authPending || accountAuthPending) return;
+  accountAuthPending = provider;
+  authNotice = null;
+  const submit = document.getElementById('auth-submit-btn');
+  if (submit) submit.disabled = true;
+  paintAuthAlert();
+  updateAuthMethodsVisibility();
+  // Same-tab server initiation; never a popup, provider token, or stored draft.
+  accountAuthNavigationTimer = window.setTimeout(() => {
+    resetAccountAuthPending();
+    authNotice = { type: 'danger', message: 'Sign-in did not open. Try again.' };
+    paintAuthAlert();
+  }, 10_000);
+  try { window.location.href = mode === 'register' ? accountAuthConfig[provider].signupUrl : accountAuthConfig[provider].startUrl; }
+  catch {
+    resetAccountAuthPending();
+    authNotice = { type: 'danger', message: 'Sign-in could not open. Try again.' };
+    paintAuthAlert();
+  }
+}
 
 function clearVerifyFragment() {
   const location = window.location;
@@ -914,8 +985,10 @@ function renderAuthView() {
     authTitle.textContent = 'Email confirmed';
     authSubcopy.textContent = `${email} is confirmed. Sign in to continue.`;
     submitBtn.textContent = 'Sign In';
-    toggleCopy.textContent = 'Need an account?';
-    toggleLink.textContent = 'Create an account';
+    toggleCopy.textContent = '';
+    toggleLink.textContent = 'Back to sign in';
+    toggleCopy.hidden = true;
+    toggleLink.hidden = false;
   } else if (mode === 'check-email') {
     modeLabel.textContent = 'Check your email';
     authTitle.textContent = 'Check your email';
@@ -997,16 +1070,26 @@ function renderAuthView() {
 function updateAuthMethodsVisibility() {
   const methods = document.getElementById('auth-methods');
   const divider = document.getElementById('auth-divider');
-  const oauthButtons = [
-    document.getElementById('auth0-auth-button'),
-    document.getElementById('google-auth-button')
-  ].filter(Boolean);
-
-  const visibleButtons = oauthButtons.filter((button) => !button.hidden && button.style.display !== 'none');
-  const hasVisibleOauth = visibleButtons.length > 0;
-
-  if (methods) methods.hidden = !hasVisibleOauth;
-  if (divider) divider.hidden = !hasVisibleOauth;
+  const visible = ['signin', 'register'].includes(authCardMode());
+  for (const provider of ACCOUNT_AUTH_PROVIDERS) {
+    const button = document.getElementById(`${provider}-auth-button`);
+    if (!button) continue;
+    button.hidden = !visible;
+    button.style.display = visible ? '' : 'none';
+    const ready = accountProviderReady(provider);
+    button.disabled = !ready || !!accountAuthPending || state.ui.authPending || !!state.user;
+    button.setAttribute('aria-busy', accountAuthPending === provider ? 'true' : 'false');
+    const spinner = button.querySelector?.('[data-account-spinner]');
+    if (spinner) spinner.hidden = accountAuthPending !== provider;
+    const reason = document.getElementById(`${provider}-auth-reason`);
+    if (reason) {
+      reason.hidden = !visible || ready;
+      reason.textContent = ready ? '' : `${titleCase(provider)} sign-in is unavailable right now.`;
+    }
+  }
+  if (methods) methods.hidden = !visible;
+  if (divider) divider.hidden = !visible;
+  document.getElementById('auth-toggle-link')?.setAttribute('aria-disabled', state.ui.authPending || accountAuthPending ? 'true' : 'false');
 }
 
 function normalizeViewName(viewName) {
@@ -1195,15 +1278,16 @@ function reconcileSelections() {
 
 async function configureProductAuth() {
   const auth0Button = document.getElementById('auth0-auth-button');
-  const googleButton = document.getElementById('google-auth-button');
-  if (googleButton) {
-    googleButton.hidden = true;
-    googleButton.style.display = 'none';
-  }
+  accountAuthConfig = {};
 
   try {
     const response = await fetch('/api/auth/config', { headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error('AUTH_CONFIG_UNAVAILABLE');
     const authConfig = await response.json();
+    for (const provider of ACCOUNT_AUTH_PROVIDERS) {
+      const entry = authConfig?.[provider];
+      accountAuthConfig[provider] = { enabled: entry?.enabled === true, startUrl: entry?.startUrl, signupUrl: entry?.signupUrl };
+    }
     if (authConfig?.emailVerification) {
       verificationAvailable = authConfig.emailVerification.available !== false;
     }
@@ -1218,6 +1302,7 @@ async function configureProductAuth() {
       }
     }
   } catch (_) {
+    accountAuthConfig = {};
     if (auth0Button) {
       auth0Button.hidden = true;
       auth0Button.style.display = 'none';
@@ -2929,11 +3014,23 @@ function setupEventListeners() {
 
   document.getElementById('auth-toggle-link').addEventListener('click', (event) => {
     event.preventDefault();
-    if (!verificationAvailable) return;
+    if (authCardMode() === 'verified') {
+      if (state.ui.authPending || accountAuthPending) return;
+      verifiedEmail = '';
+      state.isRegisterMode = false;
+      authNotice = null;
+      renderAuthView();
+      return;
+    }
+    if (!verificationAvailable || state.ui.authPending || accountAuthPending) return;
     state.isRegisterMode = !state.isRegisterMode;
     authNotice = null;
     renderAuthView();
   });
+
+  for (const provider of ACCOUNT_AUTH_PROVIDERS) {
+    document.getElementById(`${provider}-auth-button`)?.addEventListener('click', () => startAccountAuth(provider));
+  }
 
   document.getElementById('auth-confirm-primary')?.addEventListener('click', () => {
     const mode = authCardMode();
@@ -2950,6 +3047,7 @@ function setupEventListeners() {
 
   document.getElementById('auth-form').addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (state.ui.authPending || accountAuthPending || confirmBusy) return;
     const generation = ++state.ui.authGeneration;
     const email = document.getElementById('auth-email').value;
     const password = document.getElementById('auth-password').value;
@@ -2974,6 +3072,7 @@ function setupEventListeners() {
       submitButton.disabled = true;
       submitButton.textContent = registering ? 'Creating workspace…' : 'Signing in…';
       state.ui.authPending = true;
+      updateAuthMethodsVisibility();
       syncLoader();
       if (registering) {
         const workspaceName = document.getElementById('reg-workspace').value;
@@ -2996,6 +3095,7 @@ function setupEventListeners() {
       syncLoader();
       submitButton.disabled = false;
       submitButton.textContent = idleLabel;
+      updateAuthMethodsVisibility();
     }
   });
 
@@ -3179,6 +3279,7 @@ function setupEventListeners() {
   window.addEventListener('pagehide', () => {
     state.ui.sessionChecking = false;
     state.ui.authPending = false;
+    resetAccountAuthPending();
     clearStartupHold();
     abortTracked();
     syncLoader();
@@ -3188,12 +3289,14 @@ function setupEventListeners() {
     if (!event.persisted) return;
     state.ui.sessionChecking = false;
     state.ui.authPending = false;
+    resetAccountAuthPending();
     syncLoader();
   });
 }
 
 async function init() {
   takeVerifyTokenFromLocation();
+  takeAccountAuthNoticeFromLocation();
   primeBillingReturnFlowFromLocation();
   initPortalTheme();
   setupEventListeners();
