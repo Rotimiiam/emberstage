@@ -1,5 +1,55 @@
 # Dedicated personal AWS account portal
 
+## Live Google/Facebook account auth (2026-11-30)
+
+Owner-authorized release
+`331b7d81702d272e03b94e458076ab67b4495992daceb06100a2a8529a905713`
+is finalized at **https://account.emberstage.live/app**. Google and Facebook
+are enabled; Twitch stays disabled. Facebook remains app-role only while the
+Meta app is unpublished/unreviewed. Real-user OAuth completion is not claimed.
+
+Seven files changed over the authoritative `8674b919…` base: a new
+`account-auth.js`, exact account-auth hunks in `config.js`, `db.js`, `server.js`,
+and approved `app.html`, `app.css`, `app.js`. Backend source is `afa3f31`; controls
+are `8645baa` / Stitch `be6fb2ca8a2944589f1edca3ab692a52`. All other manifest
+files and the canonical SES dependency inventory stayed exact; no npm install.
+Current 30-entry manifest SHA256:
+`a575979d3afc1ade0476b1ed083a26f7f36a436dd36ca0abcc4bf14171cbfff7`.
+
+Controller commit `fedbfa3`, SHA256
+`d3a1c5c08a7842a4913cf4cdb84e8e3615becf2547eba4a6679abdf477fa09a7`,
+passed 24 focused safety tests and independent GO. Exact payload SHA256:
+`ef70440e60612db5ccb7e6706789cb13b91938a31c66b1a241a5ddd020461658`.
+The separate staged smoke (`45cb0c5a…`) ran under `unshare -n` as the service UID
+with a clean environment and synthetic in-memory databases. It exercised the
+actual new and old trees: routes, Facebook pending signup, confirmation/CSRF,
+empty-password denial and old-base pending-workspace denial. No live customer
+database or provider request was used by that smoke.
+
+Activation changed only four `AUTH_{GOOGLE,FACEBOOK}_CLIENT_{ID,SECRET}` env lines
+from the private staged pairs. Independent byte comparison preserved every other
+env line. Database identity stayed exact; only `account_identities` and
+`account_auth_states` tables were added. No database restoration, credential
+regeneration, Nango, IAM, DNS, nginx or systemd configuration change occurred.
+SES remained required/available; backup and certbot timers remain active.
+
+Public/loopback auth configuration and UI hashes passed. One owned start/cancel
+flow per provider verified exact clients, callbacks, scopes, Google S256 PKCE,
+secure browser cookies and state consumption; neither created an account or
+exchanged provider tokens. Authorization front doors responded. Twitch start
+returns 503; anonymous me returns 401. The service PID stayed stable with zero
+automatic restarts. The Work browser blocked the site with
+`ERR_BLOCKED_BY_CLIENT`, so headed live rendering and full OAuth login remain
+unverified; prior exact-source local UI checks are not a live browser claim.
+
+Root-only retained journal and code/env rollback artifacts:
+`/etc/emberstage/account-auth-transactions/ef70440e60612db5ccb7e6706789cb13b91938a31c66b1a241a5ddd020461658/`.
+Phase: `finalized_after_explicit_parent_verification`. Retain the email-gated
+`8674b919…` base and private original environment. This transaction is consumed:
+future releases or rollback require fresh reviewed bindings, never replay or an
+older database restore. Google/Facebook credential staging is also consumed.
+Future Twitch staging must rebind/review against this new release, not `1535…`.
+
 ## Live completed-OAuth notice fix (2026-11-30)
 
 Owner-authorized `9c4c96c` is live in release

@@ -1,7 +1,21 @@
 # Account provider authentication
 
-Source-only; configuring apps is separate from deployment. No Nango connection
-or streaming authorization can authenticate an account.
+Google and Facebook are live as of 30 November 2026; Twitch remains disabled.
+No Nango connection or streaming authorization can authenticate an account.
+
+## Live activation — 30 November 2026
+
+Release `331b7d81702d272e03b94e458076ab67b4495992daceb06100a2a8529a905713`
+overlays seven account-auth backend/UI files onto the retained live base. It
+does not deploy the entire repository. Public configuration enables Google and
+Facebook and disables Twitch. Owned start/cancel probes verified exact client,
+callback and scope binding, Google S256 PKCE, cookie security and one-use state
+consumption without creating an account or exchanging provider tokens.
+
+The transaction is finalized with old code/env retained; no database restore.
+SES and Nango configuration remain unchanged. Real-user OAuth completion is
+untested. Facebook remains app-role only while its app is unpublished/unreviewed.
+See `deploy/personal-aws/README.md` for source pins and deployment evidence.
 
 ## Provider apps
 
@@ -27,11 +41,11 @@ project `warm-access-516307-a6`:
 It uses the account Google callback above, not Nango's callback.
 
 Its pair was transferred encrypted into exclusive root-only staging on the
-existing portal host and returned `STAGED`. It is **not activated** in
-`runtime.env`; account-provider OAuth and callback acceptance remain untested.
-The existing YouTube/Nango client and credentials were not changed.
+existing portal host and returned `STAGED`, then activated through the separate
+reviewed transaction above. The existing YouTube/Nango client and credentials
+were not changed. Real-user OAuth completion remains untested.
 
-The reviewed staging helper is bound to live release `8674b919…`, with source
+The consumed staging helper was bound to release `8674b919…`, with source
 SHA256 `1535ad21c15573df38f3a203ee29e10f10ff5789af1451f6dbfcc94a270ee616`.
 Google's arm/consume is completed and must not replay. Its earlier `c15f452c…`
 arm stopped at the dependency-ordering guard before creating operation, key,
@@ -52,13 +66,14 @@ this is not App Review approval or publication.
 
 After owner password confirmation, the reviewed helper received the encrypted
 Facebook pair and returned `STAGED`. A reload then masked the browser secret.
-Facebook's arm/consume is completed and must not replay. Its root-only staging
-is not runtime activation, provider acceptance, App Review approval or
-publication.
+Facebook's arm/consume is completed and must not replay. Separate runtime
+activation is now complete; this is not provider acceptance, App Review
+approval or publication.
 
-Twitch app registration still awaits owner 2FA. Backend `afa3f31` and approved
-controls `8645baa` are pushed, not deployed. Google and Facebook staging are
-complete; do not repeat either when resuming Twitch setup.
+Twitch app registration still awaits owner 2FA. The live overlay uses backend
+`afa3f31` and approved controls `8645baa`, preserving unrelated live code. Google
+and Facebook staging must not repeat. Future Twitch staging needs a fresh
+reviewed binding to the new live release; the old `1535…` helper no longer fits.
 
 Public `GET /api/auth/config` exposes `google`, `facebook`, `twitch`, each with
 `enabled`, `startUrl`, and `signupUrl`. No client secret or provider token is
