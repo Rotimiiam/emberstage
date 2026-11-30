@@ -22,6 +22,11 @@ const device = { id: 'synthetic-camera-device', workspace_id: 'synthetic-camera-
 const deviceToken = 'synthetic-device-token';
 const now = new Date().toISOString(), expires = new Date(Date.now() + 3600000).toISOString();
 database.run("INSERT INTO workspaces (id,name,created_at) VALUES (?, 'Synthetic', ?)", [device.workspace_id, now]);
+// This is a legacy-policy owner, not an unsigned web-session fixture. A real
+// workspace always has its owner; device authority must retain that policy.
+database.run(`INSERT INTO users(id,email,password_hash,has_password,created_at,auth_name,auth_email,auth_updated_at)
+  VALUES ('synthetic-camera-owner','owner@camera.invalid','',0,?,'Synthetic owner','owner@camera.invalid',?)`, [now, now]);
+database.run("INSERT INTO memberships(workspace_id,user_id,role) VALUES (?,'synthetic-camera-owner','owner')", [device.workspace_id]);
 database.run("INSERT INTO devices (id,workspace_id,name,status,created_at) VALUES (?,?,'Synthetic','active',?)", [device.id, device.workspace_id, now]);
 database.run('INSERT INTO device_sessions (id,device_id,refresh_token_hash,expires_at,refresh_token_expires_at,created_at) VALUES (?,?,?,?,?,?)',
   [crypto.createHash('sha256').update(deviceToken).digest('hex'), device.id, 'synthetic-refresh-hash', expires, expires, now]);
@@ -46,6 +51,17 @@ async function request(url, { method = 'GET', body, headers = {}, native = false
   return { ...res, data: res.headers['content-type']?.includes('json') ? JSON.parse(res.body) : null };
 }
 const auth = { authorization: `Bearer ${deviceToken}` };
+
+test('pending owner cannot use an existing device token for camera admission', async () => {
+  database.run("UPDATE users SET email_verification_required=1 WHERE id='synthetic-camera-owner'");
+  try {
+    const response = await request('/api/device/camera-rooms', { method: 'POST', headers: auth, body: {} });
+    assert.equal(response.status, 403);
+    assert.equal(response.data.error, 'CAMERA_REQUEST_DENIED');
+  } finally {
+    database.run("UPDATE users SET email_verification_required=0 WHERE id='synthetic-camera-owner'");
+  }
+});
 
 test('phone diagnostic events are correlated markers without room authority or payload data', () => {
   const events = [];

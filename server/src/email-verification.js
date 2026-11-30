@@ -9,21 +9,21 @@ export function authUser(user) {
 }
 
 // Caller holds BEGIN IMMEDIATE: quota admission and token rotation precede await.
-export function reserveVerification(userId) {
+export function reserveVerification(userId, connection = db) {
   const now = Date.now();
   const hourAgo = now - 3_600_000;
-  const recent = db.queryOne('SELECT COUNT(*) AS count, MAX(attempted_at) AS last FROM email_send_attempts WHERE user_id = ? AND attempted_at > ?', [userId, hourAgo]);
-  const global = db.queryOne('SELECT COUNT(*) AS count FROM email_send_attempts WHERE attempted_at > ?', [hourAgo]);
+  const recent = connection.prepare('SELECT COUNT(*) AS count, MAX(attempted_at) AS last FROM email_send_attempts WHERE user_id = ? AND attempted_at > ?').get(userId, hourAgo);
+  const global = connection.prepare('SELECT COUNT(*) AS count FROM email_send_attempts WHERE attempted_at > ?').get(hourAgo);
   if ((recent.last !== null && now - recent.last < 60_000) || recent.count >= 5 || global.count >= 50) {
     throw new Error('VERIFICATION_EMAIL_RATE_LIMITED');
   }
   const token = crypto.randomBytes(32).toString('hex');
   const hash = crypto.createHash('sha256').update(token).digest('hex');
-  db.run(`INSERT INTO email_verifications(user_id,token_hash,expires_at,sent_at) VALUES (?,?,?,?)
-    ON CONFLICT(user_id) DO UPDATE SET token_hash=excluded.token_hash, expires_at=excluded.expires_at, sent_at=excluded.sent_at`,
-  [userId, hash, new Date(now + 86_400_000).toISOString(), new Date(now).toISOString()]);
-  db.run('DELETE FROM email_send_attempts WHERE attempted_at <= ?', [hourAgo]);
-  db.run('INSERT INTO email_send_attempts(user_id,attempted_at) VALUES (?,?)', [userId, now]);
+  connection.prepare(`INSERT INTO email_verifications(user_id,token_hash,expires_at,sent_at) VALUES (?,?,?,?)
+    ON CONFLICT(user_id) DO UPDATE SET token_hash=excluded.token_hash, expires_at=excluded.expires_at, sent_at=excluded.sent_at`)
+    .run(userId, hash, new Date(now + 86_400_000).toISOString(), new Date(now).toISOString());
+  connection.prepare('DELETE FROM email_send_attempts WHERE attempted_at <= ?').run(hourAgo);
+  connection.prepare('INSERT INTO email_send_attempts(user_id,attempted_at) VALUES (?,?)').run(userId, now);
   return token;
 }
 
@@ -41,9 +41,10 @@ export function consumeVerification(userId, token) {
     const row = db.queryOne('SELECT expires_at FROM email_verifications WHERE user_id = ? AND token_hash = ?', [userId, hash]);
     const expiry = Date.parse(row?.expires_at);
     if (!Number.isFinite(expiry) || expiry <= Date.now()) return false;
-    db.run('UPDATE users SET email_verified_at = ? WHERE id = ?', [new Date().toISOString(), userId]);
+    db.run('UPDATE users SET email_verified_at = ?, auth_email_verified = 1, auth_updated_at = ? WHERE id = ?', [new Date().toISOString(), new Date().toISOString(), userId]);
     db.run('DELETE FROM email_verifications WHERE user_id = ?', [userId]);
     db.run('DELETE FROM web_sessions WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM auth_sessions WHERE user_id = ?', [userId]);
     return true;
   });
 }

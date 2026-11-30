@@ -10,7 +10,7 @@ export const authModels = {
     fields: { name: 'auth_name', email: 'auth_email', emailVerified: 'auth_email_verified',
       image: 'auth_image', createdAt: 'created_at', updatedAt: 'auth_updated_at' },
     additionalFields: {
-      legacyEmail: { type: 'string', fieldName: 'email', required: true, input: false, returned: false },
+      legacyEmail: { type: 'string', fieldName: 'email', required: false, input: false, returned: false },
       legacyPasswordHash: { type: 'string', fieldName: 'password_hash', defaultValue: '', input: false, returned: false },
       hasPassword: { type: 'number', fieldName: 'has_password', defaultValue: 0, input: false, returned: false },
       verificationRequired: { type: 'number', fieldName: 'email_verification_required', defaultValue: 1, input: false, returned: false },

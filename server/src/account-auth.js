@@ -1,263 +1,452 @@
 import crypto from 'node:crypto';
-import { db } from './db.js';
+import { promisify } from 'node:util';
+import { betterAuth } from 'better-auth';
+import { verifyPassword } from 'better-auth/crypto';
+import { genericOAuth } from 'better-auth/plugins';
+import { getOAuthState, getSessionFromCtx } from 'better-auth/api';
+import { facebook as facebookProvider } from 'better-auth/social-providers';
+import { betterFetch } from '@better-fetch/fetch';
+import { decodeJwt } from 'jose';
 import { config } from './config.js';
-import { normalizeEmail, verificationAvailable } from './ses-mailer.js';
-import { reserveVerification, sendVerification } from './email-verification.js';
+import { authModels, assertAuthReady, LEGACY_PASSWORD_PREFIX } from './auth-schema.js';
+import { createProvisionedAuthDatabase } from './auth-database.js';
+import { normalizeEmail } from './ses-mailer.js';
 
+const scrypt = promisify(crypto.scrypt);
 const providers = ['google', 'facebook', 'twitch'];
-const issuers = { google: 'https://accounts.google.com', facebook: 'https://www.facebook.com', twitch: 'https://id.twitch.tv' };
-const random = () => crypto.randomBytes(32).toString('hex');
-const hash = value => crypto.createHash('sha256').update(value).digest('hex');
-const fail = marker => { throw new Error(marker); };
-const secure = () => config.IS_PROD ? '; Secure' : '';
-const cookieName = provider => `account_auth_${provider}`;
-const cookie = (provider, value, age) => `${cookieName(provider)}=${value}; Path=/api/auth/${provider}; HttpOnly; SameSite=Lax; Max-Age=${age}${secure()}`;
-const startLimits = new Map();
-function admitStart(req) {
-  const now = Date.now();
-  for (const [key, entry] of startLimits) if (entry.until <= now) startLimits.delete(key);
-  // Use the socket peer, never a caller-controlled forwarded header.
-  const key = req.socket?.remoteAddress || 'unknown';
-  const entry = startLimits.get(key) || { until: now + 60_000, hits: 0 };
-  if (!startLimits.has(key) && startLimits.size >= 2048) return false;
-  startLimits.set(key, entry);
-  return ++entry.hits <= 60;
+const day = 86_400;
+export const AUTH_DISABLED_PATHS = [
+  '/verify-email', '/send-verification-email', '/get-access-token', '/refresh-token',
+  '/account-info', '/update-user', '/update-session', '/change-email', '/change-password',
+  '/set-password', '/verify-password', '/delete-user', '/delete-user/callback',
+  '/request-password-reset', '/request-password-reset/callback', '/reset-password',
+  '/list-accounts', '/list-sessions', '/revoke-session', '/revoke-sessions',
+  '/revoke-other-sessions', '/error', '/ok',
+];
+
+// Only imported, explicitly tagged hashes use the old algorithm. New hashes are
+// exclusively Better Auth's maintained password implementation.
+export async function verifyAccountPassword({ hash, password }) {
+  if (typeof hash !== 'string' || typeof password !== 'string' || password.length > 1024) return false;
+  if (!hash.startsWith(LEGACY_PASSWORD_PREFIX)) return verifyPassword({ hash, password });
+  const [salt, key, extra] = hash.slice(LEGACY_PASSWORD_PREFIX.length).split(':');
+  if (extra !== undefined || !/^[a-f0-9]{32}$/i.test(salt || '') || !/^[a-f0-9]{128}$/i.test(key || '')) return false;
+  const derived = await scrypt(password, salt, 64, { N: 16384, r: 8, p: 1 });
+  return crypto.timingSafeEqual(derived, Buffer.from(key, 'hex'));
 }
 
-function settings(provider) {
-  if (!providers.includes(provider)) return null;
+function originOf(settings) {
   try {
-    const origin = new URL(config.APP_BASE_URL);
-    const local = !config.IS_PROD && origin.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname);
-    if ((!local && origin.protocol !== 'https:') || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) return null;
-    const prefix = `AUTH_${provider.toUpperCase()}`;
-    const clientId = config[`${prefix}_CLIENT_ID`];
-    const clientSecret = config[`${prefix}_CLIENT_SECRET`];
-    if (!clientId || !clientSecret || (provider === 'facebook' && !/^v\d+\.0$/.test(config.AUTH_FACEBOOK_API_VERSION))) return null;
-    return { clientId, clientSecret, redirectUri: `${origin.origin}/api/auth/${provider}/callback` };
+    const url = new URL(settings.APP_BASE_URL);
+    const local = !settings.IS_PROD && url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if ((!local && url.protocol !== 'https:') || url.username || url.password || url.pathname !== '/' || url.search || url.hash) return null;
+    return url.origin;
   } catch { return null; }
 }
 
-export function accountAuthConfig() {
+function providerSettings(provider, settings) {
+  const prefix = `AUTH_${provider.toUpperCase()}`;
+  const clientId = settings[`${prefix}_CLIENT_ID`];
+  const clientSecret = settings[`${prefix}_CLIENT_SECRET`];
+  return originOf(settings) && clientId && clientSecret ? { clientId, clientSecret, disableImplicitSignUp: true } : null;
+}
+
+function authOrigin(settings) {
+  const origin = originOf(settings);
+  if (!origin || typeof settings.AUTH_SECRET !== 'string' || settings.AUTH_SECRET.length < 32 ||
+      settings.AUTH_SECRET === settings.ENCRYPTION_SECRET) throw new Error('AUTH_CONFIGURATION_REQUIRED');
+  return origin;
+}
+
+export function accountAuthConfig(settings = config) {
   return Object.fromEntries(providers.map(provider => [provider, {
-    enabled: !!settings(provider),
+    enabled: !!providerSettings(provider, settings),
     startUrl: `/api/auth/${provider}/start`,
-    signupUrl: `/api/auth/${provider}/start?intent=signup`
+    signupUrl: `/api/auth/${provider}/start?intent=signup`,
   }]));
 }
 
-// Fixed provider endpoints only, no redirects, no retries, bounded time and body.
-// Errors never include response bodies, tokens, secrets, or URLs.
-export async function accountAuthJson(url, options = {}, signal = AbortSignal.timeout(15_000)) {
-  try {
-    const response = await fetch(url, { ...options, signal, redirect: 'error' });
-    if (!response.ok || !response.body) fail('AUTH_PROVIDER_FAILED');
-    const reader = response.body.getReader();
-    const chunks = [];
-    let size = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > 65_536) fail('AUTH_PROVIDER_FAILED');
-        chunks.push(Buffer.from(value));
+export function googleProfilePolicy(profile) {
+  const email = normalizeEmail(profile.email);
+  const domain = email?.split('@')[1];
+  return { email, emailVerified: profile.email_verified === true &&
+    (domain === 'gmail.com' || (!!domain && typeof profile.hd === 'string' && profile.hd.toLowerCase() === domain)) };
+}
+
+// This is the maintained genericOAuth getUserInfo extension, not a token
+// exchanger or JWT verifier. Twitch's opaque token is bound to our client and
+// immutable subject before the fixed Helix endpoint supplies an email.
+export function twitchUserInfo(clientId, fetcher = betterFetch, knownIdentityEmail = () => null) {
+  return async tokens => {
+    if (!tokens.accessToken) return null;
+    const options = { redirect: 'error', retry: 0, timeout: 15_000 };
+    const validation = await fetcher('https://id.twitch.tv/oauth2/validate', {
+      ...options, headers: { Authorization: `OAuth ${tokens.accessToken}` },
+    });
+    const valid = validation.data;
+    if (validation.error || valid?.client_id !== clientId || typeof valid.user_id !== 'string' ||
+        !valid.user_id || valid.user_id.length > 255 || !Number.isFinite(valid.expires_in) || valid.expires_in <= 0 ||
+        !Array.isArray(valid.scopes) || !valid.scopes.includes('user:read:email')) return null;
+    const result = await fetcher('https://api.twitch.tv/helix/users', {
+      ...options, headers: { Authorization: `Bearer ${tokens.accessToken}`, 'Client-Id': clientId },
+    });
+    const users = result.data?.data;
+    if (result.error || !Array.isArray(users) || users.length !== 1 || users[0].id !== valid.user_id) return null;
+    const providerEmail = normalizeEmail(users[0].email);
+    if (users[0].email !== undefined && users[0].email !== null && users[0].email !== '' && !providerEmail) return null;
+    // Only the validated immutable subject may recover an EXISTING identity's
+    // canonical email. Never invent an email for new Twitch users or email-merge.
+    const email = providerEmail || normalizeEmail(await knownIdentityEmail(valid.user_id));
+    if (!email) return null;
+    return { id: valid.user_id, email,
+      name: users[0].display_name || users[0].login || valid.user_id, emailVerified: false };
+  };
+}
+
+export async function stripOAuthTokens(data) {
+  return { data: { ...data, accessToken: null, refreshToken: null, idToken: null,
+    accessTokenExpiresAt: null, refreshTokenExpiresAt: null } };
+}
+
+export function createAccountAuthOptions({ database, schemaOptions = authModels, settings = config, databaseHooks = {},
+  passwordHash, transactionalProvisioning = false, policyConnection }) {
+  const origin = authOrigin(settings);
+  const google = providerSettings('google', settings);
+  const facebook = providerSettings('facebook', settings);
+  const twitch = providerSettings('twitch', settings);
+  const opaqueFacebook = facebook ? facebookProvider({ ...facebook,
+    mapProfileToUser: profile => ({ email: normalizeEmail(profile.email), emailVerified: false }) }) : null;
+  const knownEmail = (provider, subject) => {
+    if (!['facebook', 'twitch'].includes(provider) || typeof subject !== 'string' || !subject || subject.length > 255) return null;
+    const issuer = provider === 'facebook' ? 'https://www.facebook.com' : 'https://id.twitch.tv';
+    return normalizeEmail(policyConnection?.prepare(`SELECT u.auth_email FROM auth_accounts a JOIN users u ON u.id=a.user_id
+      WHERE a.provider_id=? AND a.account_id=? AND a.issuer=?`).get(provider, subject, issuer)?.auth_email);
+  };
+  const genericProviders = [
+    ...(google ? [{ ...google, providerId: 'google', pkce: true, requireIdTokenVerification: true,
+      discoveryUrl: 'https://accounts.google.com/.well-known/openid-configuration',
+      authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth', tokenUrl: 'https://oauth2.googleapis.com/token',
+      userInfoUrl: 'https://openidconnect.googleapis.com/v1/userinfo', scopes: ['openid', 'email', 'profile'],
+      // Generic OAuth verifies signature/claims/nonce BEFORE this supported
+      // profile hook. Refuse the otherwise allowed missing-ID-token userinfo
+      // fallback; decode only with the maintained library after that boundary.
+      getUserInfo: async tokens => {
+        if (!tokens.idToken) return null;
+        const profile = decodeJwt(tokens.idToken);
+        const now = Date.now() / 1000;
+        if (!Number.isFinite(profile.iat) || !Number.isFinite(profile.exp) || profile.iat > now + 60 ||
+            profile.iat >= profile.exp || profile.exp <= now ||
+            (profile.nbf !== undefined && (!Number.isFinite(profile.nbf) || profile.nbf > now)) ||
+            typeof profile.sub !== 'string' || !profile.sub || profile.sub.length > 255) return null;
+        if ((Array.isArray(profile.aud) && profile.aud.length > 1 && profile.azp !== google.clientId) ||
+            (profile.azp !== undefined && profile.azp !== google.clientId)) return null;
+        return profile;
+      },
+      mapProfileToUser: googleProfilePolicy }] : []),
+    ...(twitch ? [{ ...twitch, providerId: 'twitch', pkce: true,
+      authorizationUrl: 'https://id.twitch.tv/oauth2/authorize', tokenUrl: 'https://id.twitch.tv/oauth2/token',
+      scopes: ['user:read:email'], getUserInfo: twitchUserInfo(twitch.clientId, betterFetch, subject => knownEmail('twitch', subject)) }] : []),
+  ];
+  return {
+    ...schemaOptions, database, baseURL: origin, basePath: '/api/auth', secret: settings.AUTH_SECRET,
+    trustedOrigins: [origin], telemetry: { enabled: false }, logger: { disabled: true },
+    // Rethrow non-API errors past better-call's unconditional console.error.
+    // The bounded runtime call catches them and returns only a fixed marker.
+    onAPIError: { throw: true, errorURL: `${origin}/api/auth/failure` },
+    disabledPaths: AUTH_DISABLED_PATHS,
+    user: { ...schemaOptions.user,
+      // This non-input compatibility field is supplied in create.before, not by
+      // callers. Physical NOT NULL and the mandatory create hook still enforce it.
+      additionalFields: schemaOptions.user.additionalFields,
+      validateUserInfo: async ({ user, source }, context) => {
+      if (source.action !== 'link-account') return;
+      // Library state is already validated/consumed before this policy runs.
+      // BA checks the initiating session is live; our stricter policy also
+      // requires that exact recent signed session on the callback request.
+      const state = await getOAuthState();
+      const current = await getSessionFromCtx(context);
+      const local = current && policyConnection?.prepare('SELECT email_verification_required,email_verified_at FROM users WHERE id=?').get(current.user.id);
+      const age = current ? Date.now() - current.session.createdAt.getTime() : NaN;
+      if (!state?.emberstageLinkSessionId || !current || current.session.id !== state.emberstageLinkSessionId ||
+          current.user.id !== user.id || !local || (local.email_verification_required === 1 && !local.email_verified_at) ||
+          !Number.isFinite(age) || age < 0 || age > 300_000) {
+        return { error: 'AUTH_LINK_SESSION_REQUIRED' };
       }
-    } finally { await reader.cancel().catch(() => {}); }
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch { fail('AUTH_PROVIDER_FAILED'); }
+    } },
+    emailAndPassword: { enabled: true, minPasswordLength: 8, maxPasswordLength: 1024,
+      requireEmailVerification: false, password: { verify: verifyAccountPassword, ...(passwordHash ? { hash: passwordHash } : {}) } },
+    emailVerification: { sendOnSignUp: false, sendOnSignIn: false, autoSignInAfterVerification: false },
+    session: { ...schemaOptions.session, expiresIn: day, freshAge: 300, disableSessionRefresh: true,
+      cookieCache: { enabled: false }, storeSessionInDatabase: true,
+      additionalFields: { ...schemaOptions.session?.additionalFields,
+        csrfSecret: { type: 'string', required: true, input: false, returned: false, fieldName: 'csrf_secret' } } },
+    account: { ...schemaOptions.account, updateAccountOnSignIn: true, storeAccountCookie: false,
+      storeStateStrategy: 'database', skipStateCookieCheck: false,
+      accountLinking: { enabled: true, disableImplicitLinking: true, allowUnlinkingAll: false,
+        trustedProviders: providers, allowDifferentEmails: true, updateUserInfoOnLink: false } },
+    advanced: { useSecureCookies: settings.IS_PROD, database: { generateId: ({ model }) =>
+      `${model === 'user' ? 'u_' : 'a_'}${crypto.randomBytes(24).toString('hex')}` },
+      cookies: { session_token: { name: 'session_id', attributes: { httpOnly: true, sameSite: 'lax', path: '/' } } } },
+    socialProviders: {
+      // The pinned native callback JWT profile path only decodes. This portal
+      // exposes opaque Facebook authorization-code login, not Limited Login.
+      ...(facebook ? { facebook: { ...facebook, getUserInfo: async tokens => {
+        if (tokens.idToken) return null;
+        const result = await opaqueFacebook.getUserInfo(tokens);
+        if (!result?.user || !result.data) return null;
+        const provided = result.data.email;
+        if (provided !== undefined && provided !== null && provided !== '' && !normalizeEmail(provided)) return null;
+        const email = result.user.email || knownEmail('facebook', result.data.id);
+        return email ? { ...result, user: { ...result.user, email, emailVerified: false } } : null;
+      } } } : {}),
+    },
+    plugins: genericProviders.length ? [genericOAuth({ config: genericProviders })] : [],
+    experimental: { instrumentation: { enabled: false } },
+    databaseHooks: { ...databaseHooks,
+      user: { ...databaseHooks.user,
+        create: { ...databaseHooks.user?.create, before: async (data, context) => {
+          const base = { ...data, legacyEmail: data.email, legacyPasswordHash: '', hasPassword: 0,
+            verificationRequired: 1, verifiedAt: data.emailVerified === true ? new Date() : null };
+          if (databaseHooks.user?.create?.before) return databaseHooks.user.create.before(base, context);
+          if (!transactionalProvisioning) throw new Error('AUTH_PROVISIONING_REQUIRED');
+          return { data: base };
+        } } },
+      account: { ...databaseHooks.account,
+        create: { ...databaseHooks.account?.create, before: async data => {
+          const issuers = { credential: 'emberstage', google: 'https://accounts.google.com',
+            facebook: 'https://www.facebook.com', twitch: 'https://id.twitch.tv' };
+          if (!issuers[data.providerId]) throw new Error('AUTH_PROVIDER_DENIED');
+          return stripOAuthTokens({ ...data, issuer: issuers[data.providerId] });
+        } },
+        update: { ...databaseHooks.account?.update, before: stripOAuthTokens } },
+      session: { ...databaseHooks.session,
+        create: { ...databaseHooks.session?.create, before: async data => ({ data: {
+          ...data, csrfSecret: crypto.randomBytes(32).toString('hex'),
+        } }) } } },
+  };
 }
 
-function tokenRequest(url, code, verifier, cfg, signal, pkce = false) {
-  const body = new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret,
-    redirect_uri: cfg.redirectUri, code, grant_type: 'authorization_code' });
-  if (pkce) body.set('code_verifier', verifier);
-  return accountAuthJson(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body }, signal);
-}
-
-export function validateGoogleIdentity(idToken, jwks, cfg, nonce) {
-  if (typeof idToken !== 'string' || idToken.length > 16_384) fail('AUTH_IDENTITY_INVALID');
-  const parts = idToken.split('.');
-  if (parts.length !== 3 || parts.some(part => !/^[A-Za-z0-9_-]+$/.test(part))) fail('AUTH_IDENTITY_INVALID');
-  const header = JSON.parse(Buffer.from(parts[0], 'base64url'));
-  const claims = JSON.parse(Buffer.from(parts[1], 'base64url'));
-  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || header.crit) fail('AUTH_IDENTITY_INVALID');
-  const keys = jwks?.keys?.filter(key => key.kid === header.kid && key.kty === 'RSA' && (!key.alg || key.alg === 'RS256') && (!key.use || key.use === 'sig'));
-  if (keys?.length !== 1 || !crypto.verify('RSA-SHA256', Buffer.from(`${parts[0]}.${parts[1]}`),
-    crypto.createPublicKey({ key: keys[0], format: 'jwk' }), Buffer.from(parts[2], 'base64url'))) fail('AUTH_IDENTITY_INVALID');
-  const now = Date.now() / 1000;
-  const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-  if (!['https://accounts.google.com', 'accounts.google.com'].includes(claims.iss) ||
-      !audiences.includes(cfg.clientId) || (audiences.length > 1 && claims.azp !== cfg.clientId) ||
-      (claims.azp !== undefined && claims.azp !== cfg.clientId) ||
-      !Number.isFinite(claims.exp) || claims.exp <= now || !Number.isFinite(claims.iat) || claims.iat > now + 60 || claims.iat >= claims.exp ||
-      (claims.nbf !== undefined && (!Number.isFinite(claims.nbf) || claims.nbf > now)) ||
-      claims.nonce !== nonce || claims.email_verified !== true ||
-      typeof claims.sub !== 'string' || !claims.sub.length || claims.sub.length > 255) fail('AUTH_IDENTITY_INVALID');
-  const email = normalizeEmail(claims.email);
-  if (!email) fail('AUTH_EMAIL_REQUIRED');
-  // Google is authoritative for Gmail and verified Workspace domains, not a
-  // third-party email that may have changed ownership since Google's check.
-  const domain = email.split('@')[1];
-  const emailVerified = domain === 'gmail.com' || (typeof claims.hd === 'string' && claims.hd.toLowerCase() === domain);
-  return { subject: claims.sub, email, emailVerified };
-}
-
-export const accountAuthClient = {
-  google: {
-    exchangeCode: (code, verifier, cfg, signal) => tokenRequest('https://oauth2.googleapis.com/token', code, verifier, cfg, signal, true),
-    fetchJwks: signal => accountAuthJson('https://www.googleapis.com/oauth2/v3/certs', {}, signal)
-  },
-  async facebook(code, verifier, cfg, signal) {
-    const root = `https://graph.facebook.com/${config.AUTH_FACEBOOK_API_VERSION}`;
-    const tokens = await tokenRequest(`${root}/oauth/access_token`, code, verifier, cfg, signal);
-    if (typeof tokens.access_token !== 'string' || !tokens.access_token.length) fail('AUTH_PROVIDER_FAILED');
-    // Facebook's debug_token API requires input_token in the server-to-server
-    // query. The app secret stays in Authorization, never a browser redirect.
-    const debug = await accountAuthJson(`${root}/debug_token?${new URLSearchParams({ input_token: tokens.access_token })}`, {
-      headers: { Authorization: `Bearer ${cfg.clientId}|${cfg.clientSecret}` }
-    }, signal);
-    const data = debug.data;
-    const now = Date.now() / 1000;
-    if (!data || data.is_valid !== true || String(data.app_id) !== cfg.clientId || data.type !== 'USER' ||
-        !Number.isFinite(data.expires_at) || data.expires_at <= now ||
-        !Number.isFinite(data.data_access_expires_at) || data.data_access_expires_at <= now ||
-        typeof data.user_id !== 'string' || !data.user_id) fail('AUTH_IDENTITY_INVALID');
-    const proof = crypto.createHmac('sha256', cfg.clientSecret).update(tokens.access_token).digest('hex');
-    const user = await accountAuthJson(`${root}/me?${new URLSearchParams({ fields: 'id,email', appsecret_proof: proof })}`, {
-      headers: { Authorization: `Bearer ${tokens.access_token}` }
-    }, signal);
-    if (user.id !== data.user_id) fail('AUTH_IDENTITY_INVALID');
-    return { subject: user.id, email: normalizeEmail(user.email), emailVerified: false };
-  },
-  async twitch(code, verifier, cfg, signal) {
-    // Current Twitch PKCE supports Confidential clients with client_secret.
-    const tokens = await tokenRequest('https://id.twitch.tv/oauth2/token', code, verifier, cfg, signal, true);
-    if (typeof tokens.access_token !== 'string' || !tokens.access_token.length) fail('AUTH_PROVIDER_FAILED');
-    const validation = await accountAuthJson('https://id.twitch.tv/oauth2/validate', {
-      headers: { Authorization: `OAuth ${tokens.access_token}` }
-    }, signal);
-    if (validation.client_id !== cfg.clientId || typeof validation.user_id !== 'string' || !validation.user_id ||
-        !Number.isFinite(validation.expires_in) || validation.expires_in <= 0 ||
-        !Array.isArray(validation.scopes) || !validation.scopes.includes('user:read:email')) fail('AUTH_IDENTITY_INVALID');
-    const result = await accountAuthJson('https://api.twitch.tv/helix/users', {
-      headers: { Authorization: `Bearer ${tokens.access_token}`, 'Client-Id': cfg.clientId }
-    }, signal);
-    if (result.data?.length !== 1 || result.data[0].id !== validation.user_id) fail('AUTH_IDENTITY_INVALID');
-    return { subject: validation.user_id, email: normalizeEmail(result.data[0].email), emailVerified: false };
+export function installAccountAuth({ addRoute, json, readBody, getRuntime, database, authUser, settings = config }) {
+  const limits = new Map();
+  function admit(req) {
+    const now = Date.now();
+    for (const [key, value] of limits) if (value.until <= now) limits.delete(key);
+    const key = req.socket?.remoteAddress || 'unknown';
+    if (!limits.has(key) && limits.size >= 2048) return false;
+    const value = limits.get(key) || { until: now + 60_000, hits: 0 };
+    limits.set(key, value);
+    return ++value.hits <= 20;
   }
-};
-
-function resolveAccount(provider, identity, intent) {
-  const issuer = issuers[provider];
-  if (typeof identity.subject !== 'string' || !identity.subject || identity.subject.length > 255) fail('AUTH_IDENTITY_INVALID');
-  let existing = db.queryOne('SELECT user_id FROM account_identities WHERE provider = ? AND issuer = ? AND subject = ?', [provider, issuer, identity.subject]);
-  // Historical associations are explicit immutable-subject links, not email
-  // matching. Preserve them without rewriting historical verification flags.
-  if (!existing && provider === 'google') existing = db.queryOne('SELECT user_id FROM google_identities WHERE google_sub = ?', [identity.subject]);
-  if (existing) {
-    const user = db.queryOne('SELECT * FROM users WHERE id = ?', [existing.user_id]);
-    if (!user) fail('AUTH_IDENTITY_INVALID');
-    return { user };
+  function originAllowed(req, requireOrigin = false) {
+    return req.headers['sec-fetch-site'] !== 'cross-site' &&
+      (req.headers.origin ? req.headers.origin === originOf(settings) : !requireOrigin);
   }
-  const email = normalizeEmail(identity.email);
-  if (!email) fail('AUTH_EMAIL_REQUIRED');
-  if (db.queryOne('SELECT id FROM users WHERE email = ? COLLATE NOCASE', [email])) fail('AUTH_EXISTING_SIGNIN_REQUIRED');
-  if (intent !== 'signup') fail('AUTH_SIGNUP_REQUIRED');
-  const verified = provider === 'google' && identity.emailVerified === true;
-  if (!verified && !verificationAvailable()) fail('VERIFICATION_EMAIL_UNAVAILABLE');
-  const id = 'u_' + random();
-  const workspaceId = 'w_' + random();
-  const now = new Date().toISOString();
-  // No usable password is generated or stored for provider-only accounts.
-  db.run('INSERT INTO users(id,email,password_hash,has_password,email_verification_required,email_verified_at,created_at) VALUES (?,?,?,0,1,?,?)',
-    [id, email, '', verified ? now : null, now]);
-  db.run('INSERT INTO account_identities(provider,issuer,subject,user_id,created_at) VALUES (?,?,?,?,?)', [provider, issuer, identity.subject, id, now]);
-  db.run('INSERT INTO workspaces(id,name,created_at) VALUES (?,?,?)', [workspaceId, `${email.split('@')[0]}'s Workspace`, now]);
-  db.run("INSERT INTO memberships(workspace_id,user_id,role) VALUES (?,?,'owner')", [workspaceId, id]);
-  const token = verified ? null : reserveVerification(id);
-  db.logAudit({ workspaceId, userId: id, action: `auth.register.${provider}`, details: {} });
-  return { user: db.queryOne('SELECT * FROM users WHERE id = ?', [id]), token };
-}
-
-export function installAccountAuth({ addRoute, json, parseCookies }) {
   function redirect(res, location, cookies = []) {
     res.writeHead(302, { Location: location, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
-      'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'", ...(cookies.length ? { 'Set-Cookie': cookies } : {}) });
+      'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'",
+      ...(cookies.length ? { 'Set-Cookie': cookies } : {}) });
     res.end();
   }
-  for (const provider of providers) {
-    addRoute('GET', `/api/auth/${provider}/start`, (req, res) => {
-      const cfg = settings(provider);
-      if (!cfg) return json(res, { error: 'AUTH_PROVIDER_UNAVAILABLE' }, 503);
-      if (req.headers.authorization || parseCookies(req.headers.cookie).session_id) return json(res, { error: 'AUTH_SIGNOUT_REQUIRED' }, 409);
-      if (req.headers['sec-fetch-site'] === 'cross-site') return json(res, { error: 'AUTH_REQUEST_DENIED' }, 403);
-      if (!admitStart(req)) return json(res, { error: 'AUTH_RATE_LIMITED' }, 429);
-      const query = new URL(req.url, 'http://localhost').searchParams;
-      const intent = query.get('intent') || 'signin';
-      if (!['signin', 'signup'].includes(intent)) return json(res, { error: 'AUTH_REQUEST_DENIED' }, 400);
-      const state = random(), browser = random(), verifier = random(), nonce = random();
-      const now = Date.now();
-      try { db.transaction(() => {
-        db.run('DELETE FROM account_auth_states WHERE expires_at <= ?', [now]);
-        // Bound durable state storage even when initiation is spammed.
-        if (db.queryOne('SELECT COUNT(*) AS count FROM account_auth_states').count >= 1000) fail('AUTH_BUSY');
-        db.run('INSERT INTO account_auth_states(state_hash,provider,browser_hash,verifier,nonce,intent,redirect_uri,client_id,expires_at) VALUES (?,?,?,?,?,?,?,?,?)',
-          [hash(state), provider, hash(browser), verifier, nonce, intent, cfg.redirectUri, cfg.clientId, now + 600_000]);
-      }); } catch { return json(res, { error: 'AUTH_BUSY' }, 503); }
-      const params = new URLSearchParams({ client_id: cfg.clientId, redirect_uri: cfg.redirectUri, response_type: 'code', state,
-        scope: { google: 'openid email profile', facebook: 'public_profile,email', twitch: 'user:read:email' }[provider] });
-      if (provider === 'google') params.set('nonce', nonce);
-      if (provider === 'google' || provider === 'twitch') {
-        params.set('code_challenge', crypto.createHash('sha256').update(verifier).digest('base64url'));
-        params.set('code_challenge_method', 'S256');
-      }
-      const endpoint = { google: 'https://accounts.google.com/o/oauth2/v2/auth',
-        facebook: `https://www.facebook.com/${config.AUTH_FACEBOOK_API_VERSION}/dialog/oauth`, twitch: 'https://id.twitch.tv/oauth2/authorize' }[provider];
-      redirect(res, `${endpoint}?${params}`, [cookie(provider, browser, 600)]);
-    }, null, false);
-
-    addRoute('GET', `/api/auth/${provider}/callback`, async (req, res) => {
-      const clearCookie = cookie(provider, '', 0);
+  async function resultSession(runtime, req, response) {
+    const cookies = new Map();
+    for (const piece of (req.headers.cookie || '').split(';')) {
+      const index = piece.indexOf('=');
+      if (index >= 0) cookies.set(piece.slice(0, index).trim(), piece.slice(index + 1).trim());
+    }
+    for (const value of response.headers.getSetCookie()) {
+      const pair = value.split(';', 1)[0], index = pair.indexOf('=');
+      cookies.set(pair.slice(0, index), pair.slice(index + 1));
+    }
+    return runtime.session({ headers: { ...req.headers, cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join('; ') } });
+  }
+  const error = (res, status = 400) => json(res, { error: 'AUTH_REQUEST_FAILED' }, status);
+  const recent = session => {
+    const age = Date.now() - Date.parse(session?.created_at);
+    return Number.isFinite(age) && age >= 0 && age <= 300_000;
+  };
+  for (const [route, path] of [['register', '/sign-up/email'], ['login', '/sign-in/email']]) {
+    addRoute('POST', `/api/auth/${route}`, async (req, res) => {
+      if (!originOf(settings)) return json(res, { error: route === 'register' ? 'VERIFICATION_EMAIL_UNAVAILABLE' : 'AUTH_REQUEST_FAILED' }, 503);
+      if (!originAllowed(req, true)) return json(res, { error: 'AUTH_REQUEST_DENIED' }, 403);
+      if (!admit(req)) return json(res, { error: 'AUTH_RATE_LIMITED' }, 429);
+      if (req.prevalidatedWebSession) return json(res, { error: 'AUTH_SIGNOUT_REQUIRED' }, 409);
       try {
-        const cfg = settings(provider);
-        const query = new URL(req.url, 'http://localhost').searchParams;
-        const state = query.get('state');
-        const browser = parseCookies(req.headers.cookie)[cookieName(provider)];
-        if (!cfg || !/^[a-f0-9]{64}$/.test(state || '') || !/^[a-f0-9]{64}$/.test(browser || '') ||
-            query.getAll('state').length !== 1) fail('AUTH_CALLBACK_INVALID');
-        const row = db.transaction(() => db.queryOne('DELETE FROM account_auth_states WHERE state_hash = ? AND provider = ? AND browser_hash = ? RETURNING *',
-          [hash(state), provider, hash(browser)]));
-        if (!row || !Number.isSafeInteger(row.expires_at) || row.expires_at <= Date.now() ||
-            row.redirect_uri !== cfg.redirectUri || row.client_id !== cfg.clientId) fail('AUTH_CALLBACK_INVALID');
-        const code = query.get('code');
-        if (query.has('error')) fail('AUTH_PROVIDER_DENIED');
-        if (!code || code.length > 4096 || query.getAll('code').length !== 1) fail('AUTH_CALLBACK_INVALID');
-        if (req.headers.authorization || parseCookies(req.headers.cookie).session_id) fail('AUTH_SIGNOUT_REQUIRED');
-        const signal = AbortSignal.timeout(15_000);
-        let identity;
-        if (provider === 'google') {
-          const tokens = await accountAuthClient.google.exchangeCode(code, row.verifier, cfg, signal);
-          identity = validateGoogleIdentity(tokens.id_token, await accountAuthClient.google.fetchJwks(signal), cfg, row.nonce);
-        } else identity = await accountAuthClient[provider](code, row.verifier, cfg, signal);
-        const sessionId = random(), csrf = random();
-        const result = db.transaction(() => {
-          const resolved = resolveAccount(provider, identity, row.intent);
-          db.run('INSERT INTO web_sessions(id,user_id,csrf_secret,expires_at) VALUES (?,?,?,?)',
-            [sessionId, resolved.user.id, csrf, new Date(Date.now() + 86_400_000).toISOString()]);
-          return resolved;
-        });
-        const sent = result.token ? await sendVerification(result.user.email, result.token) : true;
-        // All browser destinations are fixed same-origin routes; no returnTo.
-        redirect(res, sent ? '/app' : '/app?error=VERIFICATION_EMAIL_SEND_FAILED', [clearCookie,
-          `session_id=${sessionId}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${secure()}`,
-          `_csrf=${csrf}; Path=/; SameSite=Lax; Max-Age=86400${secure()}`]);
-      } catch (error) {
-        const safeErrors = ['AUTH_CALLBACK_INVALID', 'AUTH_PROVIDER_DENIED', 'AUTH_SIGNOUT_REQUIRED', 'AUTH_EMAIL_REQUIRED',
-          'AUTH_EXISTING_SIGNIN_REQUIRED', 'AUTH_SIGNUP_REQUIRED', 'VERIFICATION_EMAIL_UNAVAILABLE', 'VERIFICATION_EMAIL_RATE_LIMITED'];
-        const marker = safeErrors.includes(error.message) ? error.message : 'AUTH_PROVIDER_FAILED';
-        redirect(res, `/app?error=${marker}`, [clearCookie]);
-      }
+        const payload = JSON.parse(await readBody(req));
+        const email = normalizeEmail(payload?.email);
+        if (!email || typeof payload.password !== 'string' || !payload.password.length || payload.password.length > 1024 ||
+            (route === 'register' && payload.password.length < 8)) return error(res);
+        const workspaceName = typeof payload.workspaceName === 'string' ? payload.workspaceName.trim() : '';
+        if (route === 'register' && (!workspaceName || workspaceName.length > 128)) return error(res);
+        const runtime = getRuntime();
+        const response = await runtime.call(req, path, { email, password: payload.password,
+          ...(route === 'register' ? { name: email.split('@')[0], workspaceName } : {}), rememberMe: true });
+        if (!response.ok) {
+          if (['VERIFICATION_EMAIL_UNAVAILABLE', 'VERIFICATION_EMAIL_RATE_LIMITED'].includes(response.emberstageBusinessError)) {
+            return json(res, { error: response.emberstageBusinessError }, response.status);
+          }
+          const status = response.status >= 500 ? 503 : route === 'register' && ![401, 403, 429].includes(response.status) ? 400 : response.status;
+          return error(res, status);
+        }
+        const context = await resultSession(runtime, req, response);
+        if (!context) return error(res, 503);
+        res.setHeader('Set-Cookie', [...response.headers.getSetCookie(), csrfCookie(context.session.csrf_secret, settings)]);
+        const workspace = route === 'register' ? database.prepare(`SELECT w.id,w.name FROM workspaces w
+          JOIN memberships m ON m.workspace_id=w.id WHERE m.user_id=? AND m.role='owner' LIMIT 1`).get(context.user.id) : null;
+        return json(res, { success: true, user: authUser(context.user), ...(workspace ? { workspace } : {}),
+          ...(response.emberstageProvisioned?.length ? { verificationEmailSent: response.emberstageProvisioned[0].verificationEmailSent ?? true,
+            ...(response.emberstageProvisioned[0].verificationEmailSent === false ? { message: 'VERIFICATION_EMAIL_SEND_FAILED' } : {}) } : {}) }, route === 'register' ? 201 : 200);
+      } catch (caught) { return error(res, caught instanceof SyntaxError ? 400 : 503); }
     }, null, false);
   }
+  addRoute('POST', '/api/auth/logout', async (req, res) => {
+    try {
+      const response = await getRuntime().call(req, '/sign-out', {});
+      if (!response.ok) return error(res, 503);
+      res.setHeader('Set-Cookie', [...response.headers.getSetCookie(), ...clearAccountCookies(settings)]);
+      return json(res, { success: true });
+    } catch { return error(res, 503); }
+  });
+  for (const provider of providers) {
+    addRoute('GET', `/api/auth/${provider}/start`, async (req, res) => {
+      if (!providerSettings(provider, settings)) return json(res, { error: 'AUTH_PROVIDER_UNAVAILABLE' }, 503);
+      if (!originAllowed(req)) return json(res, { error: 'AUTH_REQUEST_DENIED' }, 403);
+      if (!admit(req)) return json(res, { error: 'AUTH_RATE_LIMITED' }, 429);
+      if (req.headers.authorization || req.prevalidatedWebSession) return json(res, { error: 'AUTH_SIGNOUT_REQUIRED' }, 409);
+      const query = new URL(req.url, 'http://localhost').searchParams;
+      const intent = query.get('intent') || 'signin';
+      if (!['signin', 'signup'].includes(intent) || query.getAll('intent').length > 1) return error(res);
+      try {
+        // Navigation GETs normally omit Origin. The external origin/fetch-site
+        // gates above passed; this server-owned framework POST uses our origin.
+        const internalRequest = { ...req, headers: { ...req.headers, origin: originOf(settings) } };
+        const response = await getRuntime().call(internalRequest, '/sign-in/social', { provider, requestSignUp: intent === 'signup',
+          callbackURL: `${originOf(settings)}/app`, errorCallbackURL: `${originOf(settings)}/api/auth/failure`, disableRedirect: true });
+        if (!response.ok) return error(res, 503);
+        const body = await response.json();
+        if (typeof body.url !== 'string') return error(res, 503);
+        return redirect(res, body.url, response.headers.getSetCookie());
+      } catch { return error(res, 503); }
+    }, null, false);
+    addRoute('GET', `/api/auth/callback/${provider}`, async (req, res) => {
+      if (req.prevalidatedWebSession && !recent(req.prevalidatedWebSession.session)) {
+        return redirect(res, '/app?error=AUTH_RECENT_LOGIN_REQUIRED');
+      }
+      try {
+        const runtime = getRuntime();
+        const response = await runtime.call(req, `/callback/${provider}`);
+        const location = response.headers.get('location');
+        if (response.status !== 302 || location !== `${originOf(settings)}/app`) {
+          return redirect(res, '/app?error=AUTH_PROVIDER_FAILED', response.headers.getSetCookie());
+        }
+        const context = await resultSession(runtime, req, response);
+        if (!context) return redirect(res, '/app?error=AUTH_PROVIDER_FAILED');
+        const failedMail = response.emberstageProvisioned?.some(item => item.verificationEmailSent === false);
+        return redirect(res, failedMail ? '/app?error=VERIFICATION_EMAIL_SEND_FAILED' : '/app',
+          [...response.headers.getSetCookie(), csrfCookie(context.session.csrf_secret, settings)]);
+      } catch { return redirect(res, '/app?error=AUTH_PROVIDER_FAILED'); }
+    }, null, false);
+    addRoute('POST', `/api/auth/${provider}/link/start`, async (req, res) => {
+      if (!originAllowed(req, true)) return json(res, { error: 'AUTH_REQUEST_DENIED' }, 403);
+      if (!providerSettings(provider, settings)) return json(res, { error: 'AUTH_PROVIDER_UNAVAILABLE' }, 503);
+      if (!recent(req.authContext.session)) return json(res, { error: 'AUTH_RECENT_LOGIN_REQUIRED' }, 403);
+      try {
+        const response = await getRuntime().call(req, '/link-social', { provider,
+          callbackURL: `${originOf(settings)}/app`, errorCallbackURL: `${originOf(settings)}/api/auth/failure`, disableRedirect: true });
+        if (!response.ok) return error(res, response.status >= 500 ? 503 : response.status);
+        const body = await response.json();
+        res.setHeader('Set-Cookie', response.headers.getSetCookie());
+        return json(res, { success: true, url: body.url });
+      } catch { return error(res, 503); }
+    });
+    addRoute('POST', `/api/auth/${provider}/unlink`, async (req, res) => {
+      if (!originAllowed(req, true) || !recent(req.authContext.session)) return json(res, { error: 'AUTH_RECENT_LOGIN_REQUIRED' }, 403);
+      // A code rollback must not silently revive a revoked imported identity.
+      const historical = database.prepare('SELECT 1 FROM account_identities WHERE user_id=? AND provider=?').get(req.authContext.user.id, provider);
+      const historicalGoogle = provider === 'google' && database.prepare('SELECT 1 FROM google_identities WHERE user_id=?').get(req.authContext.user.id);
+      if (historical || historicalGoogle) return json(res, { error: 'AUTH_LEGACY_UNLINK_UNAVAILABLE' }, 409);
+      try {
+        const response = await getRuntime().call(req, '/unlink-account', { providerId: provider });
+        if (!response.ok) return error(res, response.status >= 500 ? 503 : response.status);
+        return json(res, { success: true });
+      } catch { return error(res, 503); }
+    });
+  }
+  addRoute('GET', '/api/auth/failure', (req, res) => redirect(res, '/app?error=AUTH_PROVIDER_FAILED'), null, false);
+}
+
+export function requestHeaders(req) {
+  const headers = new Headers();
+  // Never trust forwarded host/origin/IP to choose the auth authority.
+  for (const key of ['cookie', 'origin', 'content-type', 'user-agent', 'sec-fetch-site', 'x-csrf-token']) {
+    const value = req.headers[key];
+    if (typeof value === 'string') headers.set(key, value);
+  }
+  return headers;
+}
+
+export function csrfCookie(value, settings = config) {
+  return `_csrf=${value}; Path=/; SameSite=Lax; Max-Age=${value ? day : 0}${settings.IS_PROD ? '; Secure' : ''}`;
+}
+
+export function clearAccountCookies(settings = config) {
+  const secure = settings.IS_PROD ? '; Secure' : '';
+  return [`session_id=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`,
+    '__Secure-session_id=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure', csrfCookie('', settings)];
+}
+
+export function createAccountAuthRuntime({ database, filename, schemaOptions = authModels, assertReady = assertAuthReady,
+  settings = config, databaseHooks, reserveVerification, verificationAvailable, sendVerification }) {
+  assertReady(database);
+  authOrigin(settings); // Fail before opening a dedicated connection on bad config.
+  const authDatabase = createProvisionedAuthDatabase({ filename, connection: filename && filename !== ':memory:' ? undefined : database,
+    reserveVerification, verificationAvailable, sendVerification });
+  const connection = authDatabase.connection;
+  const auth = betterAuth(createAccountAuthOptions({ database: authDatabase.database, schemaOptions, settings, databaseHooks,
+    passwordHash: authDatabase.passwordHash, transactionalProvisioning: true, policyConnection: database }));
+  return {
+    auth, authDatabase,
+    async session(req) {
+      assertReady(database);
+      const result = await auth.api.getSession({ headers: requestHeaders(req), query: { disableCookieCache: true, disableRefresh: true } });
+      if (!result) return null;
+      const row = database.prepare('SELECT * FROM auth_sessions WHERE id = ? AND user_id = ?').get(result.session.id, result.user.id);
+      const user = database.prepare('SELECT * FROM users WHERE id = ?').get(result.user.id);
+      const expiry = row ? Date.parse(row.expires_at) : NaN;
+      if (!row || !user || row.token !== result.session.token || !Number.isFinite(expiry) || expiry <= Date.now()) return null;
+      return { user, session: row };
+    },
+    async call(req, path, body) {
+      assertReady(database);
+      if (path === '/sign-up/email' && (typeof body?.password !== 'string' || body.password.length < 8 || body.password.length > 1024)) {
+        return Response.json({ error: 'AUTH_REQUEST_DENIED' }, { status: 400 });
+      }
+      if (path === '/link-social') {
+        const current = await auth.api.getSession({ headers: requestHeaders(req), query: { disableCookieCache: true, disableRefresh: true } });
+        if (!current) return Response.json({ error: 'AUTH_LINK_SESSION_REQUIRED' }, { status: 401 });
+        body = { ...body, additionalData: { emberstageLinkSessionId: current.session.id } };
+      }
+      const headers = requestHeaders(req);
+      if (body) headers.set('content-type', 'application/json');
+      const query = path.startsWith('/callback/') ? new URL(req.url, 'http://localhost').search : '';
+      try {
+        const result = await authDatabase.runRequest(path === '/sign-up/email' ? { password: body.password, workspaceName: body.workspaceName } : {}, () =>
+          auth.handler(new Request(`${originOf(settings)}/api/auth${path}${query}`, {
+            method: body ? 'POST' : req.method, headers, ...(body ? { body: JSON.stringify(body) } : {}),
+          })));
+        if (result.businessError) {
+          const response = Response.json({ error: result.businessError }, {
+            status: result.businessError === 'VERIFICATION_EMAIL_RATE_LIMITED' ? 429 : 503 });
+          response.emberstageBusinessError = result.businessError;
+          return response;
+        }
+        if (result.response.status >= 400) {
+          const response = Response.json({ error: 'AUTH_REQUEST_FAILED' }, { status: result.response.status });
+          for (const cookie of result.response.headers.getSetCookie()) response.headers.append('set-cookie', cookie);
+          return response;
+        }
+        result.response.emberstageProvisioned = result.provisioned;
+        return result.response;
+      } catch { return Response.json({ error: 'AUTH_REQUEST_FAILED' }, { status: 503 }); }
+    },
+  };
 }

@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 process.env.NODE_ENV = 'test';
 process.env.DATABASE_URL = ':memory:';
 process.env.ENCRYPTION_SECRET = 'isolated-email-verification-test-secret';
+process.env.AUTH_SECRET = 'isolated-email-verification-signing-secret-at-least32';
 process.env.APP_BASE_URL = 'https://account.example.com';
 process.env.SES_FROM_EMAIL = 'verified@example.com';
 process.env.AWS_EC2_METADATA_DISABLED = 'true';
@@ -17,6 +18,8 @@ const { hashPassword } = await import('../src/crypto-utils.js');
 initDatabase();
 let server, baseUrl, messages;
 const password = 'Password123!';
+const epoch = Date.now();
+let clock = 0;
 
 async function start() {
   server = http.createServer(handleRequest);
@@ -25,7 +28,8 @@ async function start() {
 }
 test.before(start);
 test.after(() => new Promise(resolve => server.close(resolve)));
-test.beforeEach(() => {
+test.beforeEach(t => {
+  t.mock.timers.enable({ apis: ['Date'], now: epoch + (++clock) * 70_000 });
   db.exec('DELETE FROM users; DELETE FROM workspaces;');
   messages = [];
   mailer.send = async message => { messages.push(message); };
@@ -35,7 +39,7 @@ test.beforeEach(() => {
 });
 
 function headers(cookies, csrf = true) {
-  const result = { 'Content-Type': 'application/json', 'X-Forwarded-For': crypto.randomUUID() };
+  const result = { 'Content-Type': 'application/json', Origin: process.env.APP_BASE_URL };
   if (cookies) {
     result.Cookie = cookies;
     if (csrf) result['X-CSRF-Token'] = /(?:^|; )_csrf=([^;]+)/.exec(cookies)[1];
@@ -105,12 +109,12 @@ test('user-bound hash-only token consumes once, revokes every session, and requi
   assert.equal(messages[0].to, a.body.user.email);
   assert.equal(new URL(messages[0].link).origin + new URL(messages[0].link).pathname, 'https://account.example.com/app');
   assert.equal((await request('/api/auth/verify-email', { token: a.token }, b.cookies)).status, 400);
-  assert.equal(db.queryOne('SELECT COUNT(*) AS n FROM web_sessions WHERE user_id = ?', [a.body.user.id]).n, 2);
+  assert.equal(db.queryOne('SELECT COUNT(*) AS n FROM auth_sessions WHERE user_id = ?', [a.body.user.id]).n, 2);
   const verified = await request('/api/auth/verify-email', { token: a.token }, a.cookies);
   assert.equal(verified.status, 200);
   assert.deepEqual(await verified.json(), { success: true });
   assert.match(verified.headers.getSetCookie().join(';'), /Max-Age=0/);
-  assert.equal(db.queryOne('SELECT COUNT(*) AS n FROM web_sessions WHERE user_id = ?', [a.body.user.id]).n, 0);
+  assert.equal(db.queryOne('SELECT COUNT(*) AS n FROM auth_sessions WHERE user_id = ?', [a.body.user.id]).n, 0);
   assert.equal(db.queryOne('SELECT * FROM email_verifications WHERE user_id = ?', [a.body.user.id]), undefined);
   for (const cookies of [a.cookies, otherSession.cookies]) assert.equal((await request('/api/auth/me', undefined, cookies)).status, 401);
   assert.equal((await request('/api/auth/me', undefined, b.cookies)).status, 200);
@@ -150,7 +154,7 @@ test('sender and production HTTPS configuration fail closed before any writes', 
   process.env.NODE_ENV = 'production';
   process.env.APP_BASE_URL = 'http://account.example.com';
   assert.equal((await request('/api/auth/register', { email: 'owner@example.com', password, workspaceName: 'Test' })).status, 503);
-  for (const table of ['users', 'workspaces', 'memberships', 'web_sessions', 'email_verifications', 'email_send_attempts']) {
+  for (const table of ['users', 'workspaces', 'memberships', 'auth_sessions', 'email_verifications', 'email_send_attempts']) {
     assert.equal(db.queryOne(`SELECT COUNT(*) AS n FROM ${table}`).n, 0);
   }
   assert.equal(messages.length, 0);
@@ -215,16 +219,20 @@ test('global rolling quota includes failed signup sends and rolls back denied re
   // model the exact sitewide boundary without 49 expensive password hashes.
   const a = await register();
   for (let i = 0; i < 49; i++) db.run('INSERT INTO email_send_attempts(user_id,attempted_at) VALUES(?,?)', [a.body.user.id, Date.now() - 120_000]);
-  const counts = ['users', 'workspaces', 'web_sessions', 'email_verifications'].map(table => db.queryOne(`SELECT COUNT(*) AS n FROM ${table}`).n);
+  const counts = ['users', 'workspaces', 'auth_sessions', 'email_verifications'].map(table => db.queryOne(`SELECT COUNT(*) AS n FROM ${table}`).n);
   assert.equal((await request('/api/auth/register', { email: 'blocked@example.com', password, workspaceName: 'Blocked' })).status, 429);
-  assert.deepEqual(['users', 'workspaces', 'web_sessions', 'email_verifications'].map(table => db.queryOne(`SELECT COUNT(*) AS n FROM ${table}`).n), counts);
+  assert.deepEqual(['users', 'workspaces', 'auth_sessions', 'email_verifications'].map(table => db.queryOne(`SELECT COUNT(*) AS n FROM ${table}`).n), counts);
   const b = await registerLegacy('legacy@example.com');
   assert.equal((await request('/api/auth/resend-verification', {}, b.cookies)).status, 429);
   assert.equal(messages.length, 1);
 });
 
 async function registerLegacy(email) {
-  db.run('INSERT INTO users(id,email,password_hash,created_at) VALUES(?,?,?,?)', [crypto.randomUUID(), email, hashPassword(password), new Date().toISOString()]);
+  const id = crypto.randomUUID(), now = new Date().toISOString(), hash = hashPassword(password);
+  db.run(`INSERT INTO users(id,email,password_hash,created_at,auth_name,auth_email,auth_email_verified,auth_updated_at)
+    VALUES(?,?,?,?,?,?,0,?)`, [id, email, hash, now, 'Legacy fixture', email.trim().toLowerCase(), now]);
+  db.run(`INSERT INTO auth_accounts(id,account_id,provider_id,user_id,issuer,password,created_at,updated_at)
+    VALUES(?,?,'credential',?,'emberstage',?,?,?)`, ['fixture_' + id, id, id, 'emberstage-v1:' + hash, now, now]);
   return login(email);
 }
 
@@ -233,7 +241,7 @@ test('input normalization, bounded types, duplicate races, and legacy accounts s
     { email: 1 }, { email: 'a@@example.com' }, { email: 'a b@example.com' }, { email: 'a\u0000@example.com' },
     { email: 'a'.repeat(255) + '@example.com' }, { password: {} }, { password: 'short' },
     { password: 'x'.repeat(1025) }, { workspaceName: [] }, { workspaceName: ' ' }, { workspaceName: 'x'.repeat(129) }
-  ]) assert.equal((await request('/api/auth/register', { email: 'owner@example.com', password, workspaceName: 'Test', ...fields })).status, 400);
+  ]) assert.equal((await request('/api/auth/register', { email: 'owner@example.com', password, workspaceName: 'Test', ...fields })).status, 400, JSON.stringify(fields));
   const a = await register('  OWNER@Example.COM  ');
   assert.equal(a.body.user.email, 'owner@example.com');
   assert.equal((await login(' OWNER@EXAMPLE.COM ')).body.user.email, 'owner@example.com');

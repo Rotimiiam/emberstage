@@ -1,10 +1,13 @@
 import { DatabaseSync } from 'node:sqlite';
 import { config } from './config.js';
+import { initializeEmptyAuthDatabase } from './auth-migration.js';
+import { assertAppWriteAllowed } from './auth-write-fence.js';
 
 export const db = new DatabaseSync(config.DATABASE_URL);
 db.exec('PRAGMA busy_timeout = 5000;');
 
 db.run = function (sql, params = []) {
+  assertAppWriteAllowed();
   return db.prepare(sql).run(...params);
 };
 db.queryOne = function (sql, params = []) {
@@ -442,6 +445,12 @@ export function initDatabase() {
   } catch (e) {
     // legacy table might not exist or be empty yet
   }
+  // Fresh installations only. A populated legacy DB needs the explicit,
+  // transactional migration tool; startup must never import customer accounts.
+  if (!db.queryOne("SELECT name FROM sqlite_master WHERE type='table' AND name='auth_migration'") &&
+      !db.queryOne('SELECT id FROM users LIMIT 1')) {
+    initializeEmptyAuthDatabase(db);
+  }
 }
 
 export function queryOne(sql, params = []) {
@@ -455,6 +464,7 @@ export function queryAll(sql, params = []) {
 }
 
 export function run(sql, params = []) {
+  assertAppWriteAllowed();
   try {
     const stmt = db.prepare(sql);
     return stmt.run(...params);
@@ -465,6 +475,7 @@ export function run(sql, params = []) {
 }
 
 export function transaction(fn) {
+  assertAppWriteAllowed();
   try {
     // Reserve the writer before transactional reads so concurrent processes
     // cannot both pass a capacity check and then write.

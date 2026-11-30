@@ -7,6 +7,11 @@ import { readFile } from 'node:fs/promises';
 // Setup global test environment variables BEFORE importing application code
 process.env.DATABASE_URL = ':memory:';
 process.env.ENCRYPTION_SECRET = 'test-secret-key-must-be-long-and-secure-32-bytes!';
+process.env.AUTH_SECRET = 'synthetic-auth-secret-distinct-from-encryption-32-bytes!';
+for (const provider of ['GOOGLE', 'FACEBOOK', 'TWITCH']) {
+  process.env[`AUTH_${provider}_CLIENT_ID`] = `${provider.toLowerCase()}-account-test-client`;
+  process.env[`AUTH_${provider}_CLIENT_SECRET`] = `${provider.toLowerCase()}-synthetic-account-secret`;
+}
 process.env.PAYSTACK_SECRET_KEY = 'sk_test_mock';
 process.env.PAYSTACK_PLAN_CODE = 'PLN_emberstage_test';
 process.env.PAYSTACK_PLAN_AMOUNT = '300000';
@@ -16,8 +21,7 @@ process.env.SES_FROM_EMAIL = 'verified@example.com';
 process.env.FAKE_WORKERS = 'true';
 
 // Dynamically import to ensure environment variables are evaluated correctly at import time
-const { handleRequest, providerOAuthClient, auth0OidcClient, getNormalizedAuth0Domain } = await import('../src/server.js');
-const { accountAuthClient } = await import('../src/account-auth.js');
+const { handleRequest, providerOAuthClient } = await import('../src/server.js');
 const { initDatabase, db, queryOne, queryAll } = await import('../src/db.js');
 const { config } = await import('../src/config.js');
 const { nangoClient } = await import('../src/nango-client.js');
@@ -37,6 +41,7 @@ async function startServer() {
     server.listen(0, '127.0.0.1', () => {
       const port = server.address().port;
       baseUrl = `http://127.0.0.1:${port}`;
+      process.env.APP_BASE_URL = baseUrl;
       resolve();
     });
   });
@@ -89,6 +94,16 @@ function createActiveDeviceToken(workspaceId, label) {
   db.run("INSERT INTO devices (id, workspace_id, name, status, created_at) VALUES (?, ?, ?, 'active', ?)", [deviceId, workspaceId, label, now]);
   db.run("INSERT INTO device_sessions (id, device_id, refresh_token_hash, expires_at, refresh_token_expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)", [tokenHash, deviceId, `refresh_${tokenHash}`, expires, expires, now]);
   return { deviceId, token };
+}
+
+async function addVerifiedWorkspaceOwner(workspaceId) {
+  const registration = await registerVerified(baseUrl, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: `${workspaceId}@example.test`, password: 'Password123!', workspaceName: `${workspaceId} owner` })
+  });
+  assert.equal(registration.status, 201);
+  const { user } = await registration.json();
+  db.run("INSERT INTO memberships (workspace_id, user_id, role) VALUES (?, ?, 'owner')", [workspaceId, user.id]);
 }
 
 async function rotateDeviceIngestKey(workspaceId, deviceId, cookies) {
@@ -163,6 +178,7 @@ async function verifiedTestPayment(workspaceId, reference = `test_${crypto.rando
 }
 
 // Global test setup
+const nativeFetch = globalThis.fetch;
 test.before(async () => {
   // Clear any existing tables to guarantee test isolation and idempotency
   db.exec('DELETE FROM web_sessions');
@@ -178,9 +194,31 @@ test.before(async () => {
   db.exec('DELETE FROM audit_records');
 
   await startServer();
+  globalThis.fetch = (input, options) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.href === 'https://accounts.google.com/.well-known/openid-configuration') {
+      return Promise.resolve(Response.json({ issuer: 'https://accounts.google.com',
+        jwks_uri: 'https://www.googleapis.com/oauth2/v3/certs',
+        id_token_signing_alg_values_supported: ['RS256'],
+        authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+        token_endpoint: 'https://oauth2.googleapis.com/token',
+        userinfo_endpoint: 'https://openidconnect.googleapis.com/v1/userinfo' }));
+    }
+    assert.strictEqual(url.origin, baseUrl, 'Unstubbed external requests are forbidden');
+    return nativeFetch(input, options);
+  };
+});
+
+// Each independent case receives a fresh real socket-peer rate-limit window.
+// The limiter itself remains enabled and forwarded IP headers are never used.
+let caseClock = Date.now();
+test.beforeEach(t => {
+  caseClock += 61_000;
+  t.mock.timers.enable({ apis: ['Date'], now: caseClock });
 });
 
 test.after(async () => {
+  globalThis.fetch = nativeFetch;
   await stopServer();
 });
 
@@ -225,12 +263,12 @@ test('1. Product Auth (Register, Login, CSRF protection)', async () => {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password, workspaceName })
   });
-  assert.strictEqual(dupRes.status, 400, 'Duplicate registration must fail');
+  assert.strictEqual(dupRes.status, 400, 'Duplicate registration preserves the public rejection contract');
 
   // Test login with valid credentials
   const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Origin: config.APP_BASE_URL },
     body: JSON.stringify({ email, password })
   });
   assert.strictEqual(loginRes.status, 200, 'Login should succeed');
@@ -278,6 +316,30 @@ test('1. Product Auth (Register, Login, CSRF protection)', async () => {
   assert.strictEqual(linkSuccessRes.status, 200, 'Should succeed with correct CSRF');
   const linkCodeBody = await linkSuccessRes.json();
   assert.ok(linkCodeBody.linkCode);
+
+  const session = queryOne('SELECT * FROM auth_sessions WHERE user_id = ? AND csrf_secret = ?', [regBody.user.id, loginCookies._csrf]);
+  assert.ok(session, 'Successful login creates a maintained framework session');
+  assert.notEqual(loginCookies.session_id, session.token, 'Browser cookie is signed, not a raw session token');
+  for (const cookie of [session.token, `${loginCookies.session_id}tampered`]) {
+    assert.equal((await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: `session_id=${cookie}` } })).status, 401,
+      'Unsigned or tampered framework tokens must not authenticate');
+  }
+  const logoutWithoutCsrf = await fetch(`${baseUrl}/api/auth/logout`, {
+    method: 'POST', headers: { Origin: config.APP_BASE_URL, Cookie: `session_id=${loginCookies.session_id}; _csrf=${loginCookies._csrf}` }
+  });
+  assert.equal(logoutWithoutCsrf.status, 403);
+  assert.ok(queryOne('SELECT id FROM auth_sessions WHERE id = ?', [session.id]), 'Rejected logout must not revoke the session');
+  const logout = await fetch(`${baseUrl}/api/auth/logout`, {
+    method: 'POST', headers: { Origin: config.APP_BASE_URL, Cookie: `session_id=${loginCookies.session_id}; _csrf=${loginCookies._csrf}`, 'X-CSRF-Token': loginCookies._csrf }
+  });
+  assert.equal(logout.status, 200);
+  for (const name of ['session_id', '__Secure-session_id', '_csrf']) {
+    assert.ok(logout.headers.getSetCookie().some(value => value.startsWith(`${name}=;`) && value.includes('Max-Age=0')),
+      `Logout must clear ${name}, including retained legacy cookie aliases`);
+  }
+  assert.equal(queryOne('SELECT id FROM auth_sessions WHERE id = ?', [session.id]), undefined);
+  assert.equal((await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: `session_id=${loginCookies.session_id}` } })).status, 401,
+    'A replayed signed cookie cannot revive a revoked framework session');
 });
 
 test('2. Tenant Isolation', async () => {
@@ -324,13 +386,14 @@ test('3. Workspace Role Denials', async () => {
   const oCookies = parseSetCookies(oRes.headers);
   const workspaceId = oBody.workspace.id;
 
-  // Create operator user first
+  // Framework-created and confirmed operator account, not a forged web cookie.
   const opEmail = `op_${Math.random()}@example.com`;
-  db.run("INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, 'fake', ?)", [
-    'u_op_test',
-    opEmail,
-    new Date().toISOString()
-  ]);
+  const opRegistration = await registerVerified(baseUrl, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: opEmail, password: 'Password123!', workspaceName: 'Operator account' })
+  });
+  assert.equal(opRegistration.status, 201);
+  const opCookies = parseSetCookies(opRegistration.headers);
 
   // Owner adds user to workspace as "operator"
   const addOpRes = await fetch(`${baseUrl}/api/workspaces/${workspaceId}/members`, {
@@ -347,15 +410,11 @@ test('3. Workspace Role Denials', async () => {
   }
   assert.strictEqual(addOpRes.status, 200);
 
-  // Log in as Operator
-  // Create web session directly for ease of role denial testing
-  const opSessionId = 'sess_op_test';
-  const opCsrf = 'csrf_op_test';
-  db.run("INSERT INTO web_sessions (id, user_id, csrf_secret, expires_at) VALUES (?, 'u_op_test', ?, ?)", [
-    opSessionId,
-    opCsrf,
-    new Date(Date.now() + 100000).toISOString()
-  ]);
+  const opSessionId = opCookies.session_id;
+  const opCsrf = opCookies._csrf;
+  assert.equal((await fetch(`${baseUrl}/api/workspaces/${workspaceId}/devices`, {
+    headers: { Cookie: `session_id=${opSessionId}` }
+  })).status, 200, 'Operator is authenticated and a member before owner-only denial');
 
   // Operator tries to add another member (Owner-only route)
   const addByOpRes = await fetch(`${baseUrl}/api/workspaces/${workspaceId}/members`, {
@@ -371,11 +430,12 @@ test('3. Workspace Role Denials', async () => {
 
   // Create Finance user
   const finEmail = `fin_${Math.random()}@example.com`;
-  db.run("INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, 'fake', ?)", [
-    'u_fin_test',
-    finEmail,
-    new Date().toISOString()
-  ]);
+  const finRegistration = await registerVerified(baseUrl, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: finEmail, password: 'Password123!', workspaceName: 'Finance account' })
+  });
+  assert.equal(finRegistration.status, 201);
+  const finCookies = parseSetCookies(finRegistration.headers);
 
   // Owner adds user to workspace as "finance"
   const addFinRes = await fetch(`${baseUrl}/api/workspaces/${workspaceId}/members`, {
@@ -389,14 +449,11 @@ test('3. Workspace Role Denials', async () => {
   });
   assert.strictEqual(addFinRes.status, 200);
 
-  // Create Finance web session
-  const finSessionId = 'sess_fin_test';
-  const finCsrf = 'csrf_fin_test';
-  db.run("INSERT INTO web_sessions (id, user_id, csrf_secret, expires_at) VALUES (?, 'u_fin_test', ?, ?)", [
-    finSessionId,
-    finCsrf,
-    new Date(Date.now() + 100000).toISOString()
-  ]);
+  const finSessionId = finCookies.session_id;
+  const finCsrf = finCookies._csrf;
+  const financeMe = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: `session_id=${finSessionId}` } });
+  assert.equal(financeMe.status, 200);
+  assert.ok((await financeMe.json()).memberships.some(m => m.workspace_id === workspaceId && m.role === 'finance'));
 
   // Finance tries to generate a device link code (Operator/Owner route)
   const linkByFinRes = await fetch(`${baseUrl}/api/workspaces/${workspaceId}/devices/link-code`, {
@@ -669,7 +726,8 @@ test('8. Max Destinations Limit', async () => {
     },
     body: JSON.stringify({ destinations: ['crt_limit_1'] })
   });
-  assert.strictEqual(webStartRes.status, 403, 'Contribution credentials must only be issued to paired devices');
+  assert.strictEqual(webStartRes.status, 410, 'Retired endpoint must not issue contribution credentials, even to authenticated owners');
+  assert.ok(!(await webStartRes.json()).streamKey);
 
   // Preflight with four destinations must fail.
   const preflightRes = await fetch(`${baseUrl}/api/workspaces/${workspaceId}/streams/preflight`, {
@@ -1206,398 +1264,124 @@ test('12b. Streaming dock keeps pairing safe and never exposes persistent OBS cr
   assert.doesNotMatch(dockHtml, /Restream-style/i);
 });
 
-test('13. Account provider route/config/state/browser binding and Host Binding Policies', async (t) => {
+test('13. Better Auth provider contract, browser state, and host binding', async (t) => {
   isolateAuthConfig(t, ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REDIRECT_URI',
     'TWITCH_CLIENT_ID', 'TWITCH_CLIENT_SECRET', 'FACEBOOK_CLIENT_ID', 'FACEBOOK_CLIENT_SECRET',
     'NANGO_BASE_URL', 'NANGO_SECRET_KEY', 'NODE_ENV', 'APP_BASE_URL', 'ENCRYPTION_SECRET', 'HOST']);
   process.env.NODE_ENV = 'test';
   process.env.APP_BASE_URL = baseUrl;
-  process.env.ENCRYPTION_SECRET = 'isolated-route-contract-secret';
+  process.env.ENCRYPTION_SECRET = 'test-secret-key-must-be-long-and-secure-32-bytes!';
   const providers = ['google', 'facebook', 'twitch'];
   const readConfig = async () => {
     const response = await fetch(`${baseUrl}/api/auth/config`);
-    assert.strictEqual(response.status, 200);
-    assert.strictEqual(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
     return response.json();
   };
-  // Retired Google, broadcast and Nango credentials cannot activate account auth.
   for (const key of ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'TWITCH_CLIENT_ID',
-    'TWITCH_CLIENT_SECRET', 'FACEBOOK_CLIENT_ID', 'FACEBOOK_CLIENT_SECRET', 'NANGO_SECRET_KEY']) {
-    process.env[key] = 'synthetic-non-account-config';
-  }
+    'TWITCH_CLIENT_SECRET', 'FACEBOOK_CLIENT_ID', 'FACEBOOK_CLIENT_SECRET', 'NANGO_SECRET_KEY']) process.env[key] = 'synthetic-non-account-config';
   process.env.GOOGLE_REDIRECT_URI = `${baseUrl}/api/auth/google/callback`;
   process.env.NANGO_BASE_URL = 'https://nango.invalid';
-  let publicConfig = await readConfig();
   for (const provider of providers) {
-    assert.strictEqual(publicConfig[provider].enabled, false);
+    assert.equal((await readConfig())[provider].enabled, false);
     const unavailable = await fetch(`${baseUrl}/api/auth/${provider}/start`, { redirect: 'manual' });
-    assert.strictEqual(unavailable.status, 503);
-    assert.strictEqual((await unavailable.json()).error, 'AUTH_PROVIDER_UNAVAILABLE');
-    const prefix = `AUTH_${provider.toUpperCase()}`;
-    process.env[`${prefix}_CLIENT_ID`] = `${provider}-account-test-client`;
-    process.env[`${prefix}_CLIENT_SECRET`] = `${provider}-synthetic-account-secret`;
+    assert.equal(unavailable.status, 503);
+    assert.equal((await unavailable.json()).error, 'AUTH_PROVIDER_UNAVAILABLE');
+    process.env[`AUTH_${provider.toUpperCase()}_CLIENT_ID`] = `${provider}-account-test-client`;
+    process.env[`AUTH_${provider.toUpperCase()}_CLIENT_SECRET`] = `${provider}-synthetic-account-secret`;
   }
-  process.env.AUTH_FACEBOOK_API_VERSION = 'v25.0';
-  publicConfig = await readConfig();
+  const publicConfig = await readConfig();
   for (const provider of providers) {
-    assert.deepStrictEqual(publicConfig[provider], { enabled: true,
-      startUrl: `/api/auth/${provider}/start`, signupUrl: `/api/auth/${provider}/start?intent=signup` });
+    assert.deepEqual(publicConfig[provider], { enabled: true, startUrl: `/api/auth/${provider}/start`, signupUrl: `/api/auth/${provider}/start?intent=signup` });
     assert.ok(!JSON.stringify(publicConfig).includes(process.env[`AUTH_${provider.toUpperCase()}_CLIENT_SECRET`]));
-  }
-  // Fail immediately if this contract test accidentally reaches a provider network.
-  const nativeFetch = globalThis.fetch;
-  t.mock.method(globalThis, 'fetch', (url, options) => {
-    assert.strictEqual(new URL(url).origin, baseUrl, 'Only the isolated local HTTP server is reachable');
-    return nativeFetch(url, options);
-  });
-  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
-  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'route-contract-key', alg: 'RS256', use: 'sig' };
-  t.mock.method(accountAuthClient.google, 'fetchJwks', async () => ({ keys: [jwk] }));
-  let activeRow;
-  const exchanges = new Map(providers.map(provider => [provider, 0]));
-  const checkExchange = (provider, code, verifier, cfg, signal) => {
-    assert.strictEqual(code, 'synthetic-route-code');
-    assert.strictEqual(verifier, activeRow.verifier);
-    assert.strictEqual(cfg.clientId, `${provider}-account-test-client`);
-    assert.strictEqual(cfg.clientSecret, `${provider}-synthetic-account-secret`);
-    assert.strictEqual(cfg.redirectUri, `${baseUrl}/api/auth/${provider}/callback`);
-    assert.ok(signal instanceof AbortSignal);
-    assert.strictEqual(queryOne('SELECT * FROM account_auth_states WHERE state_hash = ?', [activeRow.state_hash]), undefined,
-      'Callback state is consumed before provider exchange');
-    exchanges.set(provider, exchanges.get(provider) + 1);
-  };
-  t.mock.method(accountAuthClient.google, 'exchangeCode', async (code, verifier, cfg, signal) => {
-    checkExchange('google', code, verifier, cfg, signal);
-    const now = Math.floor(Date.now() / 1000);
-    const parts = [Buffer.from(JSON.stringify({ alg: 'RS256', kid: jwk.kid })).toString('base64url'),
-      Buffer.from(JSON.stringify({ iss: 'https://accounts.google.com', aud: cfg.clientId, iat: now,
-        exp: now + 3600, nonce: activeRow.nonce, sub: 'route-google-sub', email: 'route-google@gmail.com', email_verified: true })).toString('base64url')];
-    return { id_token: `${parts.join('.')}.${crypto.sign('RSA-SHA256', Buffer.from(parts.join('.')), privateKey).toString('base64url')}` };
-  });
-  for (const provider of ['facebook', 'twitch']) t.mock.method(accountAuthClient, provider, async (code, verifier, cfg, signal) => {
-    checkExchange(provider, code, verifier, cfg, signal);
-    return { subject: `route-${provider}-sub`, email: `route-${provider}@example.com`, emailVerified: false };
-  });
-  for (const provider of providers) {
-    let sessionCookies;
-    for (const [intent, known] of [['signin', false], ['signup', false], ['signin', true]]) {
-      const start = await fetch(`${baseUrl}/api/auth/${provider}/start${intent === 'signup' ? '?intent=signup' : ''}`, { redirect: 'manual' });
-      assert.strictEqual(start.status, 302);
-      assert.strictEqual(start.headers.get('cache-control'), 'no-store');
-      const authorization = new URL(start.headers.get('location'));
-      assert.strictEqual(authorization.origin, { google: 'https://accounts.google.com', facebook: 'https://www.facebook.com', twitch: 'https://id.twitch.tv' }[provider]);
-      assert.strictEqual(authorization.searchParams.get('redirect_uri'), `${baseUrl}/api/auth/${provider}/callback`);
-      assert.strictEqual(authorization.searchParams.get('scope'), { google: 'openid email profile', facebook: 'public_profile,email', twitch: 'user:read:email' }[provider]);
-      const state = authorization.searchParams.get('state');
-      assert.match(state, /^[a-f0-9]{64}$/);
-      const stateHash = crypto.createHash('sha256').update(state).digest('hex');
-      activeRow = queryOne('SELECT * FROM account_auth_states WHERE state_hash = ?', [stateHash]);
-      assert.ok(activeRow);
-      assert.strictEqual(activeRow.provider, provider);
-      assert.strictEqual(activeRow.intent, intent);
-      const authCookie = start.headers.getSetCookie()[0];
-      assert.match(authCookie, /HttpOnly; SameSite=Lax; Max-Age=600/);
-      assert.match(authCookie, new RegExp(`Path=/api/auth/${provider};`));
-      const browserCookie = authCookie.split(';')[0];
-      assert.strictEqual(activeRow.browser_hash, crypto.createHash('sha256').update(browserCookie.split('=')[1]).digest('hex'));
-      assert.ok(activeRow.expires_at > Date.now() && activeRow.expires_at <= Date.now() + 600_000);
-      if (provider === 'google' || provider === 'twitch') {
-        assert.strictEqual(authorization.searchParams.get('code_challenge_method'), 'S256');
-        assert.strictEqual(authorization.searchParams.get('code_challenge'), crypto.createHash('sha256').update(activeRow.verifier).digest('base64url'));
-      }
-      if (provider === 'google') assert.strictEqual(authorization.searchParams.get('nonce'), activeRow.nonce);
-      const callbackUrl = `${baseUrl}/api/auth/${provider}/callback?state=${state}&code=synthetic-route-code`;
-      const before = exchanges.get(provider);
-      const stolen = await fetch(callbackUrl, { redirect: 'manual' });
-      assert.strictEqual(stolen.status, 302);
-      assert.strictEqual(stolen.headers.get('location'), '/app?error=AUTH_CALLBACK_INVALID');
-      assert.strictEqual(exchanges.get(provider), before);
-      assert.ok(queryOne('SELECT * FROM account_auth_states WHERE state_hash = ?', [stateHash]));
-      const callback = await fetch(callbackUrl, { headers: { Cookie: browserCookie }, redirect: 'manual' });
-      assert.strictEqual(callback.status, 302);
-      assert.strictEqual(callback.headers.get('location'), intent === 'signin' && !known ? '/app?error=AUTH_SIGNUP_REQUIRED' : '/app');
-      assert.strictEqual(exchanges.get(provider), before + 1);
-      assert.strictEqual(queryOne('SELECT * FROM account_auth_states WHERE state_hash = ?', [stateHash]), undefined);
-      const replay = await fetch(callbackUrl, { headers: { Cookie: browserCookie }, redirect: 'manual' });
-      assert.strictEqual(replay.headers.get('location'), '/app?error=AUTH_CALLBACK_INVALID');
-      assert.strictEqual(exchanges.get(provider), before + 1);
-      if (intent === 'signin' && !known) assert.strictEqual(queryOne('SELECT * FROM account_identities WHERE provider = ? AND subject = ?', [provider, `route-${provider}-sub`]), undefined);
-      else {
-        sessionCookies = parseSetCookies(callback.headers);
-        assert.ok(sessionCookies.session_id && sessionCookies._csrf);
-        const identity = queryOne('SELECT * FROM account_identities WHERE provider = ? AND subject = ?', [provider, `route-${provider}-sub`]);
-        assert.ok(identity);
-        assert.strictEqual(queryOne('SELECT COUNT(*) AS count FROM account_identities WHERE provider = ? AND subject = ?', [provider, `route-${provider}-sub`]).count, 1);
-        const me = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: `session_id=${sessionCookies.session_id}` } });
-        assert.strictEqual(me.status, 200);
-        const user = (await me.json()).user;
-        assert.strictEqual(user.id, identity.user_id);
-        assert.strictEqual(user.emailVerificationRequired, provider !== 'google');
-      }
+    const start = await fetch(`${baseUrl}/api/auth/${provider}/start?intent=signup`, { redirect: 'manual' });
+    const startError = start.status === 302 ? '' : (await start.json()).error;
+    assert.equal(start.status, 302, `${provider}: ${startError}`);
+    assert.equal(start.headers.get('cache-control'), 'no-store');
+    const authorization = new URL(start.headers.get('location'));
+    assert.equal(authorization.origin, { google: 'https://accounts.google.com', facebook: 'https://www.facebook.com', twitch: 'https://id.twitch.tv' }[provider]);
+    assert.equal(authorization.searchParams.get('client_id'), `${provider}-account-test-client`);
+    assert.equal(authorization.searchParams.get('redirect_uri'), `${baseUrl}/api/auth/callback/${provider}`);
+    const scopes = authorization.searchParams.get('scope').split(/[ ,]+/);
+    for (const scope of { google: ['openid', 'email', 'profile'], facebook: ['email', 'public_profile'], twitch: ['user:read:email'] }[provider]) assert.ok(scopes.includes(scope));
+    const state = authorization.searchParams.get('state');
+    assert.ok(state);
+    const stateRow = queryAll('SELECT * FROM auth_verifications').find(row => JSON.parse(row.value).oauthState === state);
+    assert.ok(stateRow, 'Maintained framework stores OAuth state in its verification table');
+    const stateData = JSON.parse(stateRow.value);
+    assert.equal(stateData.requestSignUp, true);
+    assert.equal(stateData.callbackURL, `${baseUrl}/app`);
+    assert.ok(Date.parse(stateRow.expires_at) > Date.now());
+    assert.ok(start.headers.getSetCookie().some(cookie => /HttpOnly/i.test(cookie) && /SameSite=Lax/i.test(cookie)), 'Framework state is signed and browser-bound');
+    if (provider !== 'facebook') {
+      assert.equal(authorization.searchParams.get('code_challenge_method'), 'S256');
+      assert.equal(authorization.searchParams.get('code_challenge'), crypto.createHash('sha256').update(stateData.codeVerifier).digest('base64url'));
+      if (provider === 'google') assert.equal(authorization.searchParams.get('nonce'), stateData.idTokenNonce);
     }
-    const authenticatedStart = await fetch(`${baseUrl}/api/auth/${provider}/start`, {
-      headers: { Cookie: `session_id=${sessionCookies.session_id}` }, redirect: 'manual' });
-    assert.strictEqual(authenticatedStart.status, 409);
-    assert.strictEqual((await authenticatedStart.json()).error, 'AUTH_SIGNOUT_REQUIRED');
-    const secretName = `AUTH_${provider.toUpperCase()}_CLIENT_SECRET`;
-    delete process.env[secretName];
-    assert.strictEqual((await readConfig())[provider].enabled, false);
-    assert.strictEqual((await fetch(`${baseUrl}/api/auth/${provider}/start`, { redirect: 'manual' })).status, 503);
+    const callback = await fetch(`${baseUrl}/api/auth/callback/${provider}?state=${encodeURIComponent(state)}&code=synthetic-code`, { redirect: 'manual' });
+    assert.equal(callback.status, 302);
+    assert.equal(callback.headers.get('location'), '/app?error=AUTH_PROVIDER_FAILED');
+    assert.ok(!parseSetCookies(callback.headers).session_id, 'Stolen state cannot issue a session or contact a provider');
+    assert.ok(queryOne('SELECT id FROM auth_verifications WHERE id = ?', [stateRow.id]), 'Missing browser binding cannot consume another browser state');
+    db.run('UPDATE auth_verifications SET value = ? WHERE id = ?', [JSON.stringify({ ...stateData, expiresAt: Date.now() - 1 }), stateRow.id]);
+    const expired = await fetch(`${baseUrl}/api/auth/callback/${provider}?state=${encodeURIComponent(state)}&code=synthetic-code`, {
+      headers: { Cookie: start.headers.getSetCookie().map(cookie => cookie.split(';')[0]).join('; ') }, redirect: 'manual'
+    });
+    assert.equal(expired.headers.get('location'), '/app?error=AUTH_PROVIDER_FAILED');
+    assert.ok(!parseSetCookies(expired.headers).session_id);
+    assert.equal(queryOne('SELECT id FROM auth_verifications WHERE id = ?', [stateRow.id]), undefined, 'Bound expired state is consumed and cannot be replayed');
+    assert.equal(queryOne('SELECT COUNT(*) AS count FROM auth_accounts WHERE provider_id = ?', [provider]).count, 0);
+    const forgedHost = await fetch(`${baseUrl}/api/auth/${provider}/start`, { headers: { Host: 'attacker.example', 'X-Forwarded-Host': 'attacker.example', 'X-Forwarded-Proto': 'https' }, redirect: 'manual' });
+    assert.equal(forgedHost.status, 302);
+    assert.equal(new URL(forgedHost.headers.get('location')).searchParams.get('redirect_uri'), `${baseUrl}/api/auth/callback/${provider}`);
+    assert.equal((await fetch(`${baseUrl}/api/auth/${provider}/start`, { headers: { Origin: 'https://attacker.example' }, redirect: 'manual' })).status, 403);
   }
-  // Preserve the independent deployment host-binding assertions.
+  const registration = await registerVerified(baseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'provider-contract@example.com', password: 'Password123!', workspaceName: 'Provider contract' }) });
+  assert.equal(registration.status, 201);
+  const cookies = parseSetCookies(registration.headers);
+  for (const provider of providers) {
+    const signedIn = await fetch(`${baseUrl}/api/auth/${provider}/start`, { headers: { Cookie: `session_id=${cookies.session_id}` }, redirect: 'manual' });
+    assert.equal(signedIn.status, 409);
+    assert.equal((await signedIn.json()).error, 'AUTH_SIGNOUT_REQUIRED');
+    delete process.env[`AUTH_${provider.toUpperCase()}_CLIENT_SECRET`];
+    assert.equal((await readConfig())[provider].enabled, false);
+    assert.equal((await fetch(`${baseUrl}/api/auth/${provider}/start`, { redirect: 'manual' })).status, 503);
+  }
   process.env.NODE_ENV = 'development';
   process.env.APP_BASE_URL = 'https://hosted-emberstage.com';
   process.env.ENCRYPTION_SECRET = 'secure-non-default-master-secret-value-1234567890';
-  assert.strictEqual(config.HOST, '127.0.0.1', 'Dev environment should strictly bind to loopback 127.0.0.1');
+  assert.equal(config.HOST, '127.0.0.1');
   process.env.NODE_ENV = 'production';
   process.env.ENCRYPTION_SECRET = 'default-super-secret-emberstage-encryption-key-for-mvp-setup';
-  assert.strictEqual(config.HOST, '127.0.0.1', 'Default encryption secret should force bind 127.0.0.1');
+  assert.equal(config.HOST, '127.0.0.1');
   process.env.ENCRYPTION_SECRET = 'secure-non-default-master-secret-value-1234567890';
-  assert.strictEqual(config.HOST, '0.0.0.0', 'Production with HTTPS and safe secrets allows binding non-loopback');
+  assert.equal(config.HOST, '0.0.0.0');
 });
 
-test('13b. Auth0 OpenID Connect (OIDC) Authentication, Registration, and Refusal Policies', async (t) => {
+test('13b. Retired Auth0 configuration and routes cannot authorize accounts', async (t) => {
   isolateAuthConfig(t);
-  const previousClient = { fetchJwks: auth0OidcClient.fetchJwks, exchangeCode: auth0OidcClient.exchangeCode };
-  t.after(() => Object.assign(auth0OidcClient, previousClient));
-  // Set mock Auth0 environment configurations
   process.env.AUTH0_DOMAIN = 'auth0-test-domain.us.auth0.com';
   process.env.AUTH0_CLIENT_ID = 'auth0_mock_client_id';
   process.env.AUTH0_CLIENT_SECRET = 'auth0_mock_client_secret';
   process.env.AUTH0_REDIRECT_URI = `${baseUrl}/api/auth/auth0/callback`;
-
-  // 1. GET /api/auth/config should return Auth0 active configuration and Google disabled
-  const configRes = await fetch(`${baseUrl}/api/auth/config`);
-  assert.strictEqual(configRes.status, 200);
-  const configBody = await configRes.json();
-  assert.strictEqual(configBody.auth0.enabled, true);
-  assert.strictEqual(configBody.google.enabled, false);
-
-  // Generate dynamic RSA key pair for cryptographic token signing and verification
-  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
-    modulusLength: 2048,
-  });
-  const jwk = publicKey.export({ format: 'jwk' });
-
-  // Mock auth0OidcClient network calls to execute entirely locally
-  auth0OidcClient.fetchJwks = async (domain) => {
-    assert.strictEqual(domain, 'auth0-test-domain.us.auth0.com');
-    return {
-      keys: [
-        {
-          kid: 'mock-auth0-kid-123',
-          kty: 'RSA',
-          n: jwk.n,
-          e: jwk.e
-        }
-      ]
-    };
-  };
-
-  let currentMockEmail = 'newauth0user@example.com';
-  let currentMockSub = 'auth0|1234567890';
-  let currentMockNonce = '';
-  let currentMockAlg = 'RS256';
-  let currentMockIss = 'https://auth0-test-domain.us.auth0.com/';
-  let currentMockAud = 'auth0_mock_client_id';
-  let currentMockExpOffset = 3600;
-  let currentMockEmailVerified = true;
-
-  auth0OidcClient.exchangeCode = async (domain, code, verifier) => {
-    assert.strictEqual(domain, 'auth0-test-domain.us.auth0.com');
-    const payload = {
-      iss: currentMockIss,
-      aud: currentMockAud,
-      exp: Math.floor(Date.now() / 1000) + currentMockExpOffset,
-      sub: currentMockSub,
-      email: currentMockEmail,
-      email_verified: currentMockEmailVerified,
-      nonce: currentMockNonce
-    };
-
-    const header = { alg: currentMockAlg, kid: 'mock-auth0-kid-123', typ: 'JWT' };
-    const headerB64 = Buffer.from(JSON.stringify(header)).toString('base64url');
-    const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
-
-    const signer = crypto.createSign('RSA-SHA256');
-    signer.update(`${headerB64}.${payloadB64}`);
-    const signature = signer.sign(privateKey, 'base64url');
-
-    return {
-      id_token: `${headerB64}.${payloadB64}.${signature}`
-    };
-  };
-
-  // 2. Start OIDC Authentication Flow
-  const startRes = await fetch(`${baseUrl}/api/auth/auth0/start`, { redirect: 'manual' });
-  assert.strictEqual(startRes.status, 302, 'Should return redirect to Auth0');
-  const redirectUrlStr = startRes.headers.get('location');
-  assert.ok(redirectUrlStr.startsWith('https://auth0-test-domain.us.auth0.com/authorize'));
-
-  const redirectUrl = new URL(redirectUrlStr);
-  const stateVal = redirectUrl.searchParams.get('state');
-  const nonceVal = redirectUrl.searchParams.get('nonce');
-  assert.ok(stateVal);
-  assert.ok(nonceVal);
-
-  currentMockNonce = nonceVal;
-
-  // Verify DB recorded state correctly
-  const stateRecord = queryOne('SELECT * FROM auth0_auth_states WHERE state = ?', [stateVal]);
-  assert.ok(stateRecord);
-  assert.strictEqual(stateRecord.nonce, nonceVal);
-
-  // 3. Callback - Successful Auto-provisioning of new user & workspace
-  const callbackRes = await fetch(`${baseUrl}/api/auth/auth0/callback?code=mock_code&state=${stateVal}`, { redirect: 'manual' });
-  assert.strictEqual(callbackRes.status, 302, 'Successful login should redirect to /app');
-  assert.strictEqual(callbackRes.headers.get('location'), '/app');
-
-  // Verify user and workspace tables
-  const userRow = queryOne('SELECT * FROM users WHERE email = ?', ['newauth0user@example.com']);
-  assert.ok(userRow);
-  const identityRow = queryOne('SELECT * FROM auth0_identities WHERE auth0_sub = ?', ['auth0|1234567890']);
-  assert.ok(identityRow);
-  assert.strictEqual(identityRow.user_id, userRow.id);
-
-  const workspaceRow = queryOne('SELECT w.* FROM workspaces w INNER JOIN memberships m ON w.id = m.workspace_id WHERE m.user_id = ?', [userRow.id]);
-  assert.ok(workspaceRow);
-  assert.match(workspaceRow.name, /newauth0user's Workspace/);
-
-  // 4. Callback - Prevent auto-linking existing email accounts (Email Collision Refusal)
-  // Register a new password user first
-  const regRes = await registerVerified(baseUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      email: 'existingauth0email@example.com',
-      password: 'SecurePassword123',
-      workspaceName: 'Exist Workspace'
-    })
-  });
-  assert.strictEqual(regRes.status, 201);
-
-  // Trigger Auth0 Start to get a fresh state/nonce
-  const startRes2 = await fetch(`${baseUrl}/api/auth/auth0/start`, { redirect: 'manual' });
-  const stateVal2 = new URL(startRes2.headers.get('location')).searchParams.get('state');
-  const nonceVal2 = new URL(startRes2.headers.get('location')).searchParams.get('nonce');
-
-  // Mock callback payload with the existing email 'existingauth0email@example.com'
-  currentMockEmail = 'existingauth0email@example.com';
-  currentMockSub = 'auth0|different_sub';
-  currentMockNonce = nonceVal2;
-
-  const callbackRes2 = await fetch(`${baseUrl}/api/auth/auth0/callback?code=mock_code&state=${stateVal2}`, { redirect: 'manual' });
-  assert.strictEqual(callbackRes2.status, 302);
-  const errorRedirect = callbackRes2.headers.get('location');
-  assert.match(errorRedirect, /error=An(\+| )account(\+| )with(\+| )this(\+| )email(\+| )already(\+| )exists/);
-
-  // 5. Existing Auth0 subject signs in
-  // Trigger Auth0 Start to get a fresh state/nonce
-  const startRes3 = await fetch(`${baseUrl}/api/auth/auth0/start`, { redirect: 'manual' });
-  const stateVal3 = new URL(startRes3.headers.get('location')).searchParams.get('state');
-  const nonceVal3 = new URL(startRes3.headers.get('location')).searchParams.get('nonce');
-
-  // Sign in existing user (newauth0user@example.com, sub auth0|1234567890)
-  currentMockEmail = 'newauth0user@example.com';
-  currentMockSub = 'auth0|1234567890';
-  currentMockNonce = nonceVal3;
-
-  const callbackRes3 = await fetch(`${baseUrl}/api/auth/auth0/callback?code=mock_code&state=${stateVal3}`, { redirect: 'manual' });
-  assert.strictEqual(callbackRes3.status, 302);
-  assert.strictEqual(callbackRes3.headers.get('location'), '/app');
-
-  // 6. Test invalid issuer rejection
-  const startResIssuer = await fetch(`${baseUrl}/api/auth/auth0/start`, { redirect: 'manual' });
-  const stateValIssuer = new URL(startResIssuer.headers.get('location')).searchParams.get('state');
-  const nonceValIssuer = new URL(startResIssuer.headers.get('location')).searchParams.get('nonce');
-
-  currentMockNonce = nonceValIssuer;
-  currentMockIss = 'https://wrong-domain.com/'; // wrong issuer
-
-  const callbackResIssuer = await fetch(`${baseUrl}/api/auth/auth0/callback?code=mock_code&state=${stateValIssuer}`);
-  assert.strictEqual(callbackResIssuer.status, 400);
-  const issuerErrHtml = await callbackResIssuer.text();
-  assert.ok(issuerErrHtml.includes('Authentication Error'));
-  currentMockIss = 'https://auth0-test-domain.us.auth0.com/'; // restore
-
-  // 7. Test invalid algorithm rejection
-  const startResAlg = await fetch(`${baseUrl}/api/auth/auth0/start`, { redirect: 'manual' });
-  const stateValAlg = new URL(startResAlg.headers.get('location')).searchParams.get('state');
-  const nonceValAlg = new URL(startResAlg.headers.get('location')).searchParams.get('nonce');
-
-  currentMockNonce = nonceValAlg;
-  currentMockAlg = 'HS256';
-
-  const callbackResAlg = await fetch(`${baseUrl}/api/auth/auth0/callback?code=mock_code&state=${stateValAlg}`);
-  assert.strictEqual(callbackResAlg.status, 400);
-  const algErrHtml = await callbackResAlg.text();
-  assert.ok(algErrHtml.includes('Authentication Error'));
-  currentMockAlg = 'RS256'; // restore
-
-  // 8. Test invalid audience rejection
-  const startResAud = await fetch(`${baseUrl}/api/auth/auth0/start`, { redirect: 'manual' });
-  const stateValAud = new URL(startResAud.headers.get('location')).searchParams.get('state');
-  const nonceValAud = new URL(startResAud.headers.get('location')).searchParams.get('nonce');
-
-  currentMockNonce = nonceValAud;
-  currentMockAud = 'wrong_audience';
-
-  const callbackResAud = await fetch(`${baseUrl}/api/auth/auth0/callback?code=mock_code&state=${stateValAud}`);
-  assert.strictEqual(callbackResAud.status, 400);
-  const audErrHtml = await callbackResAud.text();
-  assert.ok(audErrHtml.includes('Authentication Error'));
-  currentMockAud = 'auth0_mock_client_id'; // restore
-
-  // 9. Test expired token rejection
-  const startResExp = await fetch(`${baseUrl}/api/auth/auth0/start`, { redirect: 'manual' });
-  const stateValExp = new URL(startResExp.headers.get('location')).searchParams.get('state');
-  const nonceValExp = new URL(startResExp.headers.get('location')).searchParams.get('nonce');
-
-  currentMockNonce = nonceValExp;
-  currentMockExpOffset = -3600; // expired an hour ago
-
-  const callbackResExp = await fetch(`${baseUrl}/api/auth/auth0/callback?code=mock_code&state=${stateValExp}`);
-  assert.strictEqual(callbackResExp.status, 400);
-  const expErrHtml = await callbackResExp.text();
-  assert.ok(expErrHtml.includes('Authentication Error'));
-  currentMockExpOffset = 3600; // restore
-
-  // 10. Test nonce mismatch rejection
-  const startResNonce = await fetch(`${baseUrl}/api/auth/auth0/start`, { redirect: 'manual' });
-  const stateValNonce = new URL(startResNonce.headers.get('location')).searchParams.get('state');
-  const nonceValNonce = new URL(startResNonce.headers.get('location')).searchParams.get('nonce');
-
-  currentMockNonce = 'mismatched_nonce';
-
-  const callbackResNonce = await fetch(`${baseUrl}/api/auth/auth0/callback?code=mock_code&state=${stateValNonce}`);
-  assert.strictEqual(callbackResNonce.status, 400);
-  const nonceErrHtml = await callbackResNonce.text();
-  assert.ok(nonceErrHtml.includes('Authentication Error'));
-  currentMockNonce = nonceValNonce; // restore
-
-  // 11. Test config disabled
-  const backupSecretAuth0 = process.env.AUTH0_CLIENT_SECRET;
-  delete process.env.AUTH0_CLIENT_SECRET;
-
-  const configResDisabled = await fetch(`${baseUrl}/api/auth/config`);
-  const configBodyDisabled = await configResDisabled.json();
-  assert.strictEqual(configBodyDisabled.auth0.enabled, false, 'Missing AUTH0_CLIENT_SECRET must disable Auth0 login');
-
-  const startResWithMissingSecret = await fetch(`${baseUrl}/api/auth/auth0/start`);
-  assert.strictEqual(startResWithMissingSecret.status, 503, 'Missing secret should return 503');
-
-  process.env.AUTH0_CLIENT_SECRET = backupSecretAuth0; // restore
-
-  // 12. Reject malformed / unsafe domains
-  const backupDomainAuth0 = process.env.AUTH0_DOMAIN;
-  
-  process.env.AUTH0_DOMAIN = 'https://malicious.auth0.com/'; // containing protocol and slash
-  assert.strictEqual(getNormalizedAuth0Domain(), null);
-
-  process.env.AUTH0_DOMAIN = 'invalid domain.com'; // containing spaces
-  assert.strictEqual(getNormalizedAuth0Domain(), null);
-
-  process.env.AUTH0_DOMAIN = backupDomainAuth0; // restore
+  const before = queryOne('SELECT COUNT(*) AS count FROM users').count;
+  for (const domain of ['auth0-test-domain.us.auth0.com', 'https://malicious.auth0.com/', 'invalid domain.com']) {
+    process.env.AUTH0_DOMAIN = domain;
+    const response = await fetch(`${baseUrl}/api/auth/config`);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.deepEqual(body.auth0, { enabled: false });
+    assert.equal(body.google.enabled, false);
+    assert.ok(!JSON.stringify(body).includes(process.env.AUTH0_CLIENT_SECRET));
+    for (const path of ['/api/auth/auth0/start', '/api/auth/auth0/callback?code=synthetic&state=stolen', '/api/auth/callback/auth0?code=synthetic&state=stolen']) {
+      const retired = await fetch(`${baseUrl}${path}`, { redirect: 'manual' });
+      assert.equal(retired.status, 404);
+      assert.equal(retired.headers.get('location'), null);
+      assert.ok(!parseSetCookies(retired.headers).session_id);
+    }
+  }
+  assert.equal(queryOne('SELECT COUNT(*) AS count FROM users').count, before);
+  assert.equal(queryOne("SELECT COUNT(*) AS count FROM auth_accounts WHERE provider_id='auth0'").count, 0);
 });
 
 test('YouTube relay admission accepts configured selected targets and preserves safety gates', async (t) => {
@@ -1607,6 +1391,7 @@ test('YouTube relay admission accepts configured selected targets and preserves 
   const now = new Date().toISOString();
   const future = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
   db.run("INSERT INTO workspaces (id, name, paystack_status, paid_until, created_at) VALUES (?, 'YouTube relay test', 'active', ?, ?)", [wsId, future, now]);
+  await addVerifiedWorkspaceOwner(wsId);
   const { deviceId, token } = createActiveDeviceToken(wsId, 'youtube_relay');
   const key = crypto.randomBytes(24).toString('base64url');
   db.run('UPDATE devices SET ingest_key_hash = ? WHERE id = ?', [crypto.createHash('sha256').update(key).digest('hex'), deviceId]);
@@ -1708,6 +1493,7 @@ test('14. Emberstage Managed-Streaming MVP & Worker Manager Validation', async (
     
     const future = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
     db.run("INSERT OR IGNORE INTO workspaces (id, name, paystack_status, paid_until, max_destinations, created_at) VALUES (?, 'Test Streaming Workspace', 'active', ?, 2, ?)", [wsId, future, new Date().toISOString()]);
+    await addVerifiedWorkspaceOwner(wsId);
     const presentedKey = `esk_${crypto.randomBytes(24).toString('base64url')}`;
     const presentedKeyHash = crypto.createHash('sha256').update(presentedKey).digest('hex');
     db.run("INSERT OR IGNORE INTO devices (id, workspace_id, name, status, ingest_key_hash, ingest_key_last4, ingest_key_rotated_at, created_at) VALUES (?, ?, 'Test Device', 'active', ?, ?, ?, ?)", [
@@ -1773,7 +1559,8 @@ test('14. Emberstage Managed-Streaming MVP & Worker Manager Validation', async (
       method: 'POST',
       headers: { 'Authorization': 'Bearer device-token-123' }
     });
-    assert.strictEqual(retiredStartRes.status, 410);
+    assert.strictEqual(retiredStartRes.status, 403, 'Web-only tombstone still rejects device bearer credentials');
+    assert.ok(!(await retiredStartRes.json()).streamKey);
 
     // 5b. NGINX on_publish authenticates the persistent device key and creates the stream.
     const publishRes = await fetch(`${baseUrl}/api/streams/publish`, {
@@ -1931,15 +1718,14 @@ test('YouTube Broadcast Flow Contract and Edge Cases', async (t) => {
   const future = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
   db.run("INSERT INTO workspaces (id, name, paystack_status, paid_until, created_at) VALUES (?, 'YT Flow Test', 'active', ?, ?)", [wsId, future, now]);
 
-  const userId = 'user_yt_flow';
-  const sessionId = 'session_yt_flow';
-  const csrfSecret = 'csrf_secret_yt_flow';
-  const expiresAt = new Date(Date.now() + 86400000).toISOString();
-
-  // Insert user, membership, web session
-  db.run("INSERT INTO users (id, email, password_hash, created_at) VALUES (?, 'yt_owner@example.com', 'hash', ?)", [userId, now]);
+  const registration = await registerVerified(baseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'yt_owner@example.com', password: 'Password123!', workspaceName: 'YouTube owner' }) });
+  assert.equal(registration.status, 201);
+  const userId = (await registration.json()).user.id;
+  const cookies = parseSetCookies(registration.headers);
+  const sessionId = cookies.session_id;
+  const csrfSecret = cookies._csrf;
   db.run("INSERT INTO memberships (workspace_id, user_id, role) VALUES (?, ?, 'owner')", [wsId, userId]);
-  db.run("INSERT INTO web_sessions (id, user_id, csrf_secret, expires_at) VALUES (?, ?, ?, ?)", [sessionId, userId, csrfSecret, expiresAt]);
 
   const webHeaders = {
     'Cookie': `session_id=${sessionId}; _csrf=${csrfSecret}`,
@@ -2244,6 +2030,7 @@ test('YouTube Auto-start and Admission Edge Cases', async (t) => {
   const now = new Date().toISOString();
   const future = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
   db.run("INSERT INTO workspaces (id, name, paystack_status, paid_until, created_at) VALUES (?, 'YouTube autostart test', 'active', ?, ?)", [wsId, future, now]);
+  await addVerifiedWorkspaceOwner(wsId);
   
   const { deviceId, token } = createActiveDeviceToken(wsId, 'youtube_autostart');
   const key = crypto.randomBytes(24).toString('base64url');
@@ -2356,11 +2143,14 @@ test('Facebook streaming integration: discovery, preflight, publish, start, stop
   db.run('INSERT INTO provider_targets (id, workspace_id, provider_connection_id, provider, external_id, name, selected, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)', [targetId, wsId, connectionId, 'facebook', 'page-123', 'FB Page 123', now]);
 
   // Authenticate web client for this workspace
-  const userToken = cryptoUtils.generateRandomToken(32);
-  const userId = 'usr-fb-test';
-  db.run('INSERT INTO users (id, email, password_hash, created_at) VALUES (?, ?, ?, ?)', [userId, 'fbuser@example.test', 'mock_hash', now]);
+  const registration = await registerVerified(baseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'fbuser@example.test', password: 'Password123!', workspaceName: 'Facebook owner' }) });
+  assert.equal(registration.status, 201);
+  const userId = (await registration.json()).user.id;
+  const cookies = parseSetCookies(registration.headers);
+  const userToken = cookies.session_id;
+  const csrfSecret = cookies._csrf;
   db.run('INSERT INTO memberships (workspace_id, user_id, role) VALUES (?, ?, ?)', [wsId, userId, 'owner']);
-  db.run('INSERT INTO web_sessions (id, user_id, csrf_secret, expires_at) VALUES (?, ?, ?, ?)', [userToken, userId, 'mock_csrf', new Date(Date.now() + 3600 * 1000).toISOString()]);
 
   // Mock facebook APIs on nangoClient
   const originalIsConfigured = nangoClient.isConfigured;
@@ -2415,7 +2205,7 @@ test('Facebook streaming integration: discovery, preflight, publish, start, stop
     snapshotBeforeWorker = JSON.parse(queryOne('SELECT broadcast_snapshot FROM stream_session_destinations WHERE stream_session_id = ? AND target_id = ?', [args[0], args[1]]).broadcast_snapshot);
     return originalStart.apply(this, args);
   };
-  const webHeaders = { Cookie: `session_id=${userToken}; _csrf=mock_csrf`, 'x-csrf-token': 'mock_csrf' };
+  const webHeaders = { Cookie: `session_id=${userToken}; _csrf=${csrfSecret}`, 'x-csrf-token': csrfSecret };
   const disconnect = () => fetch(`${baseUrl}/api/workspaces/${wsId}/providers/facebook/disconnect`, { method: 'POST', headers: webHeaders });
 
   try {
@@ -2500,8 +2290,8 @@ test('Facebook streaming integration: discovery, preflight, publish, start, stop
     const stopResFail = await fetch(`${baseUrl}/api/workspaces/${wsId}/streams/${sessionId}/stop`, {
       method: 'POST',
       headers: {
-        'Cookie': `session_id=${userToken}; _csrf=mock_csrf`,
-        'x-csrf-token': 'mock_csrf'
+        'Cookie': `session_id=${userToken}; _csrf=${csrfSecret}`,
+        'x-csrf-token': csrfSecret
       }
     });
     assert.equal(stopResFail.status, 400);
@@ -2525,8 +2315,8 @@ test('Facebook streaming integration: discovery, preflight, publish, start, stop
     const retryStop = () => fetch(`${baseUrl}/api/workspaces/${wsId}/streams/${sessionId}/stop`, {
       method: 'POST',
       headers: {
-        'Cookie': `session_id=${userToken}; _csrf=mock_csrf`,
-        'x-csrf-token': 'mock_csrf'
+        'Cookie': `session_id=${userToken}; _csrf=${csrfSecret}`,
+        'x-csrf-token': csrfSecret
       }
     });
     const [stopResSuccess, concurrentStop] = await Promise.all([retryStop(), retryStop()]);
@@ -2596,6 +2386,7 @@ test('Facebook activation failure and concurrent stop retain exact cleanup bindi
   const fixture = async id => {
     const future = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
     db.run("INSERT INTO workspaces (id, name, paystack_status, paid_until, created_at) VALUES (?, ?, 'active', ?, ?)", [id, id, future, now]);
+    await addVerifiedWorkspaceOwner(id);
     const device = createActiveDeviceToken(id, id);
     const key = `key-${id}`;
     db.run('UPDATE devices SET ingest_key_hash = ? WHERE id = ?', [crypto.createHash('sha256').update(key).digest('hex'), device.deviceId]);

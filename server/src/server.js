@@ -10,9 +10,10 @@ import { workerManager, createFacebookSnapshot, readFacebookSnapshot } from './w
 import { nangoClient } from './nango-client.js';
 import { installCameraRoutes, cameraPath, cameraSecurity, guestCameraSecurity, guestCreateSecurity, cameraError } from './camera-rooms.js';
 import { installDeviceSummary } from './device-summary.js';
-import { normalizeEmail, verificationAvailable } from './ses-mailer.js';
+import { verificationAvailable } from './ses-mailer.js';
 import { authUser, reserveVerification, sendVerification, consumeVerification } from './email-verification.js';
-import { accountAuthClient, accountAuthConfig, installAccountAuth } from './account-auth.js';
+import { accountAuthConfig, installAccountAuth, createAccountAuthRuntime, clearAccountCookies } from './account-auth.js';
+import { runWithAppWriteContext, appWriteWasBlocked } from './auth-write-fence.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
@@ -30,50 +31,6 @@ export async function runWithMutationGuard(workspaceId, res, action) {
     inflightWorkspaceMutations.delete(workspaceId);
   }
 }
-
-export const googleOidcClient = accountAuthClient.google;
-
-export function getNormalizedAuth0Domain() {
-  const domain = config.AUTH0_DOMAIN;
-  if (!domain || typeof domain !== 'string') return null;
-  const trimmed = domain.trim();
-  if (/^(https?:\/\/)/i.test(trimmed) || /\s/.test(trimmed) || trimmed.includes('/') || trimmed.includes('\\')) {
-    return null;
-  }
-  if (!/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(trimmed)) {
-    return null;
-  }
-  return trimmed;
-}
-
-export let auth0OidcClient = {
-  fetchJwks: async (domain) => {
-    const response = await fetch(`https://${domain}/.well-known/jwks.json`);
-    if (!response.ok) {
-      throw new Error('Failed to fetch JWKS');
-    }
-    return response.json();
-  },
-  exchangeCode: async (domain, code, verifier) => {
-    const response = await fetch(`https://${domain}/oauth/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        client_id: config.AUTH0_CLIENT_ID || '',
-        client_secret: config.AUTH0_CLIENT_SECRET || '',
-        code,
-        grant_type: 'authorization_code',
-        redirect_uri: config.AUTH0_REDIRECT_URI || '',
-        code_verifier: verifier
-      })
-    });
-    const body = await response.json();
-    if (!response.ok) {
-      throw new Error(body.error_description || 'Auth0 token exchange failed');
-    }
-    return body;
-  }
-};
 
 export let providerOAuthClient = {
   exchangeCode: async (provider, code, verifier) => {
@@ -263,6 +220,11 @@ function json(res, data, statusCode = 200, headers = {}) {
     headers = { ...headers, 'Cache-Control': 'no-store' };
     if (data.error && !/^CAMERA_[A-Z_]+$/.test(data.error)) data = { error: statusCode === 401 ? 'CAMERA_UNAUTHORIZED' : 'CAMERA_REQUEST_DENIED' };
   }
+  if (appWriteWasBlocked()) {
+    data = { error: 'AUTH_DB_BUSY' };
+    statusCode = 503;
+    headers = { ...headers, 'Retry-After': '1', 'Cache-Control': 'no-store' };
+  }
   setSecurityHeaders(res, headers);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json'
@@ -299,7 +261,6 @@ function authAndAuthorize(req, res, route) {
     return { authenticated: true };
   }
 
-  const cookies = parseCookies(req.headers.cookie);
   const authHeader = req.headers['authorization'];
 
   if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -322,6 +283,13 @@ function authAndAuthorize(req, res, route) {
       return null;
     }
 
+    const owner = db.queryOne(`SELECT u.email_verification_required,u.email_verified_at FROM users u
+      JOIN memberships m ON m.user_id=u.id WHERE m.workspace_id=? AND m.role='owner' LIMIT 1`, [device.workspace_id]);
+    if (!owner || (owner.email_verification_required === 1 && !owner.email_verified_at)) {
+      json(res, { error: 'EMAIL_VERIFICATION_REQUIRED' }, 403);
+      return null;
+    }
+
     // Tenant check: if route has workspaceId, device must match it
     if (req.workspaceId && device.workspace_id !== req.workspaceId) {
       json(res, { error: 'Forbidden: Device does not belong to this workspace' }, 403);
@@ -337,22 +305,17 @@ function authAndAuthorize(req, res, route) {
     req.authContext = { type: 'device', device, workspaceId: device.workspace_id, accessSessionId: ds.id };
     return req.authContext;
   } else {
-    // Web Session Auth (Session Cookie)
-    const sessionId = cookies['session_id'];
-    if (!sessionId) {
+    // Only handleRequest's asynchronously verified Better Auth session is trusted.
+    // Device/camera callbacks stay synchronous; unsigned legacy cookies are not a fallback.
+    const context = req.prevalidatedWebSession;
+    if (!context) {
       json(res, { error: 'Unauthorized: Authentication required' }, 401);
       return null;
     }
 
-    const session = db.queryOne('SELECT * FROM web_sessions WHERE id = ?', [sessionId]);
-    if (!session || new Date(session.expires_at) < new Date()) {
+    const { session, user } = context;
+    if (new Date(session.expires_at) <= new Date()) {
       json(res, { error: 'Unauthorized: Session expired or invalid' }, 401);
-      return null;
-    }
-
-    const user = db.queryOne('SELECT id, email, email_verification_required, email_verified_at FROM users WHERE id = ?', [session.user_id]);
-    if (!user) {
-      json(res, { error: 'Unauthorized: User not found' }, 401);
       return null;
     }
 
@@ -389,183 +352,15 @@ function authAndAuthorize(req, res, route) {
 }
 
 // --- DEFINE ROUTES ---
-installAccountAuth({ addRoute, json, parseCookies });
+let accountAuthRuntime;
+function getAccountAuthRuntime() {
+  return accountAuthRuntime ||= createAccountAuthRuntime({ database: db.db, filename: config.DATABASE_URL,
+    reserveVerification, verificationAvailable, sendVerification });
+}
+installAccountAuth({ addRoute, json, readBody, getRuntime: getAccountAuthRuntime, database: db.db, authUser });
 
 const cameraRooms = installCameraRoutes({ addRoute, authAndAuthorize, json, config,
   deviceActive: (id, workspaceId) => !!db.queryOne("SELECT id FROM devices WHERE id = ? AND workspace_id = ? AND status = 'active'", [id, workspaceId]) });
-
-// 1. Auth: Register
-addRoute('POST', '/api/auth/register', async (req, res) => {
-  try {
-    const bodyText = await readBody(req);
-    const payload = JSON.parse(bodyText);
-    const email = normalizeEmail(payload.email);
-    const password = payload.password;
-    const workspaceName = typeof payload.workspaceName === 'string' ? payload.workspaceName.trim() : '';
-
-    if (!email || typeof password !== 'string' || password.length < 8 || password.length > 1024 ||
-        !workspaceName || workspaceName.length > 128) {
-      return json(res, { error: 'Missing required fields: email, password, workspaceName' }, 400);
-    }
-
-    if (!verificationAvailable()) return json(res, { error: 'VERIFICATION_EMAIL_UNAVAILABLE' }, 503);
-
-    const existing = db.queryOne('SELECT id FROM users WHERE email = ? COLLATE NOCASE', [email]);
-    if (existing) {
-      return json(res, { error: 'Email already registered' }, 400);
-    }
-
-    const userId = 'u_' + cryptoUtils.generateRandomToken(12);
-    const workspaceId = 'w_' + cryptoUtils.generateRandomToken(12);
-    const passwordHash = cryptoUtils.hashPassword(password);
-    const now = new Date().toISOString();
-
-    // Create Web Session
-    const sessionId = cryptoUtils.generateRandomToken(32);
-    const csrfSecret = cryptoUtils.generateRandomToken(32);
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(); // 24 hours
-
-    let token;
-    db.transaction(() => {
-      // Create User, Workspace, Membership inside a simple atomic transaction
-      db.db.run('INSERT INTO users (id, email, password_hash, created_at, email_verification_required) VALUES (?, ?, ?, ?, 1)', [
-        userId,
-        email,
-        passwordHash,
-        now
-      ]);
-
-      db.run(
-        "INSERT INTO workspaces (id, name, stripe_customer_id, stripe_subscription_id, stripe_status, max_devices, max_destinations, created_at) VALUES (?, ?, NULL, NULL, 'none', 1, 1, ?)",
-        [workspaceId, workspaceName, now]
-      );
-
-      db.run("INSERT INTO memberships (workspace_id, user_id, role) VALUES (?, ?, 'owner')", [
-        workspaceId,
-        userId
-      ]);
-
-      db.run('INSERT INTO web_sessions (id, user_id, csrf_secret, expires_at) VALUES (?, ?, ?, ?)', [
-        sessionId,
-        userId,
-        csrfSecret,
-        expiresAt
-      ]);
-
-      token = reserveVerification(userId);
-
-      db.logAudit({
-        workspaceId,
-        userId,
-        action: 'auth.register',
-        details: { email, workspaceName }
-      });
-    });
-
-    const verificationEmailSent = await sendVerification(email, token);
-
-    const secureFlag = config.IS_PROD ? '; Secure' : '';
-    const setCookies = [
-      `session_id=${sessionId}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${secureFlag}`,
-      `_csrf=${csrfSecret}; Path=/; SameSite=Lax; Max-Age=86400${secureFlag}`
-    ];
-
-    res.setHeader('Set-Cookie', setCookies);
-    return json(res, {
-      success: true,
-      verificationEmailSent,
-      ...(!verificationEmailSent ? { message: 'VERIFICATION_EMAIL_SEND_FAILED' } : {}),
-      user: authUser({ id: userId, email, email_verification_required: 1 }),
-      workspace: { id: workspaceId, name: workspaceName }
-    }, 201);
-  } catch (err) {
-    if (err.message === 'VERIFICATION_EMAIL_RATE_LIMITED') return json(res, { error: err.message }, 429);
-    return json(res, { error: 'Invalid payload or server error' }, 400);
-  }
-}, null, false);
-
-// 2. Auth: Login
-addRoute('POST', '/api/auth/login', async (req, res) => {
-  // Simple rate limit for login
-  const ip = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
-  if (!rateLimit('login:' + ip, 5, 60000)) { // 5 requests per minute
-    return json(res, { error: 'Too many login attempts. Please try again later.' }, 429);
-  }
-
-  try {
-    const bodyText = await readBody(req);
-    const payload = JSON.parse(bodyText);
-    const email = normalizeEmail(payload.email);
-    const password = payload.password;
-
-    if (!email || typeof password !== 'string' || !password.length || password.length > 1024) {
-      return json(res, { error: 'Missing email or password' }, 400);
-    }
-
-    // Preserve historical mixed-case addresses; ambiguous legacy collisions deny.
-    const matches = db.queryAll('SELECT * FROM users WHERE email = ? COLLATE NOCASE LIMIT 2', [email]);
-    const user = matches.length === 1 ? matches[0] : null;
-    if (!user || user.has_password === 0 || !cryptoUtils.verifyPassword(password, user.password_hash)) {
-      return json(res, { error: 'Invalid email or password' }, 401);
-    }
-
-    // Create Web Session
-    const sessionId = cryptoUtils.generateRandomToken(32);
-    const csrfSecret = cryptoUtils.generateRandomToken(32);
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(); // 24 hours
-
-    db.run('INSERT INTO web_sessions (id, user_id, csrf_secret, expires_at) VALUES (?, ?, ?, ?)', [
-      sessionId,
-      user.id,
-      csrfSecret,
-      expiresAt
-    ]);
-
-    // Find user's primary workspace for audit logging
-    const membership = db.queryOne('SELECT workspace_id FROM memberships WHERE user_id = ? LIMIT 1', [user.id]);
-    if (membership) {
-      db.logAudit({
-        workspaceId: membership.workspace_id,
-        userId: user.id,
-        action: 'auth.login',
-        details: { email }
-      });
-    }
-
-    const secureFlag = config.IS_PROD ? '; Secure' : '';
-    const setCookies = [
-      `session_id=${sessionId}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${secureFlag}`,
-      `_csrf=${csrfSecret}; Path=/; SameSite=Lax; Max-Age=86400${secureFlag}`
-    ];
-
-    res.setHeader('Set-Cookie', setCookies);
-    return json(res, { success: true, user: authUser(user) });
-  } catch (err) {
-    return json(res, { error: 'Invalid payload or server error' }, 400);
-  }
-}, null, false);
-
-// 3. Auth: Logout
-addRoute('POST', '/api/auth/logout', async (req, res) => {
-  const ctx = req.authContext;
-  if (ctx && ctx.session) {
-    db.run('DELETE FROM web_sessions WHERE id = ?', [ctx.session.id]);
-    if (ctx.workspaceId) {
-      db.logAudit({
-        workspaceId: ctx.workspaceId,
-        userId: ctx.user.id,
-        action: 'auth.logout',
-        details: {}
-      });
-    }
-  }
-  const secureFlag = config.IS_PROD ? '; Secure' : '';
-  res.setHeader('Set-Cookie', [
-    `session_id=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`,
-    `_csrf=; Path=/; SameSite=Lax; Max-Age=0${secureFlag}`
-  ]);
-  return json(res, { success: true });
-}, null, true);
 
 // 4. Auth: Me
 addRoute('GET', '/api/auth/me', (req, res) => {
@@ -574,19 +369,16 @@ addRoute('GET', '/api/auth/me', (req, res) => {
     return json(res, { error: 'Web session required' }, 401);
   }
   const memberships = db.queryAll('SELECT workspace_id, role FROM memberships WHERE user_id = ?', [ctx.user.id]);
-  const linkedGoogle = db.queryOne('SELECT email FROM google_identities WHERE user_id = ?', [ctx.user.id]);
-  return json(res, { success: true, user: authUser(ctx.user), memberships, linkedGoogleEmail: linkedGoogle ? linkedGoogle.email : null });
+  const linkedGoogle = db.queryOne("SELECT id FROM auth_accounts WHERE user_id = ? AND provider_id='google'", [ctx.user.id]);
+  return json(res, { success: true, user: authUser(ctx.user), memberships, linkedGoogleEmail: linkedGoogle ? ctx.user.email : null });
 }, null, true);
 
 // 4b. Auth: Google OIDC Configurations
 addRoute('GET', '/api/auth/config', (req, res) => {
-  const normDomain = getNormalizedAuth0Domain();
   return json(res, {
     emailVerification: { required: true, available: verificationAvailable() },
     ...accountAuthConfig(),
-    auth0: {
-      enabled: !!(normDomain && config.AUTH0_CLIENT_ID && config.AUTH0_CLIENT_SECRET && config.AUTH0_REDIRECT_URI)
-    }
+    auth0: { enabled: false }
   });
 }, null, false);
 
@@ -613,292 +405,9 @@ addRoute('POST', '/api/auth/verify-email', async (req, res) => {
       return json(res, { error: 'EMAIL_VERIFICATION_INVALID' }, 400);
     }
   } catch { return json(res, { error: 'EMAIL_VERIFICATION_INVALID' }, 400); }
-  const secureFlag = config.IS_PROD ? '; Secure' : '';
-  res.setHeader('Set-Cookie', [
-    `session_id=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`,
-    `_csrf=; Path=/; SameSite=Lax; Max-Age=0${secureFlag}`
-  ]);
+  res.setHeader('Set-Cookie', clearAccountCookies());
   return json(res, { success: true });
 });
-
-addRoute('POST', '/api/auth/google/link/start', (req, res) => json(res, { error: 'AUTH_LINKING_UNAVAILABLE' }, 503), null, true, 'web');
-
-addRoute('POST', '/api/auth/google/unlink', (req, res) => json(res, { error: 'AUTH_LINKING_UNAVAILABLE' }, 503), null, true, 'web');
-
-// 4c. Auth: Auth0 OIDC Routes
-const auth0Error = (res, statusCode = 400) => {
-  return html(res, '<h1>Authentication Error</h1><p>An error occurred during authentication. Please try again later.</p>', statusCode);
-};
-
-addRoute('GET', '/api/auth/auth0/start', (req, res) => {
-  const normDomain = getNormalizedAuth0Domain();
-  if (!normDomain || !config.AUTH0_CLIENT_ID || !config.AUTH0_CLIENT_SECRET || !config.AUTH0_REDIRECT_URI) {
-    return json(res, { error: 'Auth0 sign-in is not configured' }, 503);
-  }
-
-  const state = cryptoUtils.generateRandomToken(32);
-  const nonce = cryptoUtils.generateRandomToken(32);
-  const pkceVerifier = cryptoUtils.generateRandomToken(32);
-
-  // PKCE S256 Challenge
-  const hash = crypto.createHash('sha256').update(pkceVerifier).digest();
-  const pkceChallenge = hash.toString('base64url');
-
-  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString(); // 10 min
-
-  db.run('INSERT INTO auth0_auth_states (state, pkce_verifier, nonce, expires_at) VALUES (?, ?, ?, ?)', [
-    state,
-    pkceVerifier,
-    nonce,
-    expiresAt
-  ]);
-
-  const auth0Url = `https://${normDomain}/authorize?` + new URLSearchParams({
-    client_id: config.AUTH0_CLIENT_ID,
-    redirect_uri: config.AUTH0_REDIRECT_URI,
-    response_type: 'code',
-    scope: 'openid email profile',
-    state,
-    code_challenge: pkceChallenge,
-    code_challenge_method: 'S256',
-    nonce
-  }).toString();
-
-  res.writeHead(302, { 'Location': auth0Url });
-  res.end();
-}, null, false);
-
-addRoute('GET', '/api/auth/auth0/callback', async (req, res) => {
-  const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const code = parsedUrl.searchParams.get('code');
-  const state = parsedUrl.searchParams.get('state');
-
-  if (!code || !state) {
-    return auth0Error(res, 400);
-  }
-
-  const stateRow = db.queryOne('SELECT * FROM auth0_auth_states WHERE state = ?', [state]);
-  if (!stateRow) {
-    return auth0Error(res, 400);
-  }
-
-  // Single-use state
-  db.run('DELETE FROM auth0_auth_states WHERE state = ?', [state]);
-
-  if (new Date(stateRow.expires_at) < new Date()) {
-    return auth0Error(res, 400);
-  }
-
-  const normDomain = getNormalizedAuth0Domain();
-  if (!normDomain) {
-    return auth0Error(res, 400);
-  }
-
-  try {
-    const tokens = await auth0OidcClient.exchangeCode(normDomain, code, stateRow.pkce_verifier);
-    const idToken = tokens.id_token;
-    if (!idToken) {
-      return auth0Error(res, 400);
-    }
-
-    const parts = idToken.split('.');
-    if (parts.length !== 3) {
-      return auth0Error(res, 400);
-    }
-
-    const [headerB64, payloadB64, signatureB64] = parts;
-    let header, payload;
-    try {
-      header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
-      payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-    } catch (e) {
-      return auth0Error(res, 400);
-    }
-
-    if (header.alg !== 'RS256') {
-      console.error('Auth0 OIDC verification failed: unsupported alg', { alg: header.alg });
-      return auth0Error(res, 400);
-    }
-
-    // Signature verification against JWKS
-    const jwks = await auth0OidcClient.fetchJwks(normDomain);
-    const jwk = jwks.keys.find(k => k.kid === header.kid);
-    if (!jwk) {
-      console.error('Auth0 public key not found for ID Token');
-      return auth0Error(res, 400);
-    }
-
-    const publicKey = crypto.createPublicKey({
-      key: {
-        kty: 'RSA',
-        n: jwk.n,
-        e: jwk.e
-      },
-      format: 'jwk'
-    });
-
-    const verifierObj = crypto.createVerify('RSA-SHA256');
-    verifierObj.update(`${headerB64}.${payloadB64}`);
-    const isValid = verifierObj.verify(publicKey, Buffer.from(signatureB64, 'base64url'));
-    if (!isValid) {
-      console.error('Auth0 ID Token signature verification failed');
-      return auth0Error(res, 400);
-    }
-
-    // Assert OIDC claims
-    const nowSecs = Math.floor(Date.now() / 1000);
-    if (payload.iss !== `https://${normDomain}/`) {
-      console.error('Auth0 OIDC validation failed: invalid iss', { expected: `https://${normDomain}/`, actual: payload.iss });
-      return auth0Error(res, 400);
-    }
-
-    const aud = payload.aud;
-    const client_id = config.AUTH0_CLIENT_ID;
-    const isAudValid = (typeof aud === 'string' && aud === client_id) || 
-                       (Array.isArray(aud) && aud.includes(client_id));
-    if (!isAudValid) {
-      console.error('Auth0 OIDC validation failed: invalid aud', { expected: client_id, actual: aud });
-      return auth0Error(res, 400);
-    }
-
-    if (payload.exp < nowSecs) {
-      console.error('Auth0 OIDC validation failed: expired token');
-      return auth0Error(res, 400);
-    }
-
-    if (payload.nonce !== stateRow.nonce) {
-      console.error('Auth0 OIDC validation failed: nonce mismatch');
-      return auth0Error(res, 400);
-    }
-
-    if (payload.email_verified !== true && payload.email_verified !== 'true') {
-      console.error('Auth0 OIDC validation failed: email not verified');
-      return auth0Error(res, 400);
-    }
-
-    const auth0Sub = payload.sub;
-    const auth0Email = payload.email;
-
-    if (typeof auth0Sub !== 'string' || !auth0Sub.trim()) {
-      console.error('Auth0 OIDC validation failed: empty sub');
-      return auth0Error(res, 400);
-    }
-    if (typeof auth0Email !== 'string' || !auth0Email.trim()) {
-      console.error('Auth0 OIDC validation failed: empty email');
-      return auth0Error(res, 400);
-    }
-
-    // Existing Auth0 subject signs in
-    const existingIdentity = db.queryOne('SELECT * FROM auth0_identities WHERE auth0_sub = ?', [auth0Sub]);
-    if (existingIdentity) {
-      const user = db.queryOne('SELECT * FROM users WHERE id = ?', [existingIdentity.user_id]);
-      if (!user) {
-        return auth0Error(res, 404);
-      }
-
-      const sessionId = cryptoUtils.generateRandomToken(32);
-      const csrfSecret = cryptoUtils.generateRandomToken(32);
-      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-
-      db.run('INSERT INTO web_sessions (id, user_id, csrf_secret, expires_at) VALUES (?, ?, ?, ?)', [
-        sessionId,
-        user.id,
-        csrfSecret,
-        expiresAt
-      ]);
-
-      const workspaceId = (db.queryOne('SELECT workspace_id FROM memberships WHERE user_id = ?', [user.id]) || {}).workspace_id;
-      db.logAudit({
-        workspaceId,
-        userId: user.id,
-        action: 'auth.login.auth0',
-        details: { email: auth0Email }
-      });
-
-      const secureFlag = config.IS_PROD ? '; Secure' : '';
-      res.writeHead(302, {
-        'Location': '/app',
-        'Set-Cookie': [
-          `session_id=${sessionId}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${secureFlag}`,
-          `_csrf=${csrfSecret}; Path=/; SameSite=Lax; Max-Age=86400${secureFlag}`
-        ]
-      });
-      return res.end();
-    }
-
-    // New subject/email auto-registers a new user/workspace only if email is not already used
-    const existingUser = db.queryOne('SELECT * FROM users WHERE email = ?', [auth0Email]);
-    if (existingUser) {
-      res.writeHead(302, { 'Location': '/app?error=An account with this email already exists.' });
-      return res.end();
-    }
-
-    // Auto-create new user + workspace + link Auth0 atomically
-    const userId = 'u_' + cryptoUtils.generateRandomToken(12);
-    const workspaceId = 'w_' + cryptoUtils.generateRandomToken(12);
-    const randomPassword = cryptoUtils.generateRandomToken(32);
-    const passwordHash = cryptoUtils.hashPassword(randomPassword);
-    const nowStr = new Date().toISOString();
-
-    const sessionId = cryptoUtils.generateRandomToken(32);
-    const csrfSecret = cryptoUtils.generateRandomToken(32);
-    const sessionExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-
-    db.transaction(() => {
-      db.run('INSERT INTO users (id, email, password_hash, has_password, created_at) VALUES (?, ?, ?, 0, ?)', [
-        userId,
-        auth0Email,
-        passwordHash,
-        nowStr
-      ]);
-
-      db.run('INSERT INTO auth0_identities (auth0_sub, user_id, email, created_at) VALUES (?, ?, ?, ?)', [
-        auth0Sub,
-        userId,
-        auth0Email,
-        nowStr
-      ]);
-
-      db.run(
-        "INSERT INTO workspaces (id, name, stripe_customer_id, stripe_subscription_id, stripe_status, max_devices, max_destinations, created_at) VALUES (?, ?, NULL, NULL, 'none', 1, 1, ?)",
-        [workspaceId, `${auth0Email.split('@')[0]}'s Workspace`, nowStr]
-      );
-
-      db.run("INSERT INTO memberships (workspace_id, user_id, role) VALUES (?, ?, 'owner')", [
-        workspaceId,
-        userId
-      ]);
-
-      db.run('INSERT INTO web_sessions (id, user_id, csrf_secret, expires_at) VALUES (?, ?, ?, ?)', [
-        sessionId,
-        userId,
-        csrfSecret,
-        sessionExpiresAt
-      ]);
-
-      db.logAudit({
-        workspaceId,
-        userId,
-        action: 'auth.register.auth0',
-        details: { email: auth0Email }
-      });
-    });
-
-    const secureFlag = config.IS_PROD ? '; Secure' : '';
-    res.writeHead(302, {
-      'Location': '/app',
-      'Set-Cookie': [
-        `session_id=${sessionId}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${secureFlag}`,
-        `_csrf=${csrfSecret}; Path=/; SameSite=Lax; Max-Age=86400${secureFlag}`
-      ]
-    });
-    return res.end();
-
-  } catch (err) {
-    console.error('Auth0 callback error:', err);
-    return auth0Error(res, 500);
-  }
-}, null, false);
 
 // 5. Workspaces: List
 addRoute('GET', '/api/workspaces', (req, res) => {
@@ -4179,9 +3688,17 @@ export async function handleRequest(req, res) {
     req.workspaceId = params.workspaceId;
   }
 
-  // Double-Submit Cookie CSRF Validation on modifying web routes (POST, PUT, DELETE)
-  // Skip CSRF for auth, the signed Paystack webhook, and device linking/refresh endpoints.
-  // Only apply CSRF check if the client is authenticating via web session cookies (session_id is present)
+  // Verify the framework-signed, database-backed cookie once. Sync camera/device
+  // authorization below consumes this context, never an unsigned session token.
+  const cookies = parseCookies(req.headers.cookie);
+  const hasSessionCookie = !!(cookies.session_id || cookies['__Secure-session_id']);
+  req.prevalidatedWebSession = null;
+  if (hasSessionCookie && !req.headers.authorization) {
+    try { req.prevalidatedWebSession = await getAccountAuthRuntime().session(req); }
+    catch { return json(res, { error: 'AUTH_UNAVAILABLE' }, 503); }
+  }
+
+  // Database-bound double-submit CSRF on modifying web routes.
   const skipCSRFPaths = [
     '/api/auth/register',
     '/api/auth/login',
@@ -4189,11 +3706,8 @@ export async function handleRequest(req, res) {
     '/api/devices/pair',
     '/api/devices/refresh'
   ];
-  const cookies = parseCookies(req.headers.cookie);
-  const hasSessionCookie = !!cookies['session_id'];
-  if (['POST', 'PUT', 'DELETE'].includes(req.method) && !skipCSRFPaths.includes(pathname) && hasSessionCookie) {
-    const sessionId = cookies['session_id'];
-    const session = db.queryOne('SELECT csrf_secret FROM web_sessions WHERE id = ?', [sessionId]);
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && !skipCSRFPaths.includes(pathname) && hasSessionCookie && !req.headers.authorization) {
+    const session = req.prevalidatedWebSession?.session;
     if (!session) {
       return json(res, { error: 'Unauthorized: Session invalid' }, 401);
     }
@@ -4228,15 +3742,19 @@ export async function handleRequest(req, res) {
     return;
   }
 
-  // Execute actual route handler
-  try {
-    await route.handler(req, res);
-  } catch (err) {
-    if (cameraPath(pathname)) return cameraError(res, err, json);
-    if (res.publishRoute) return json(res, { error: 'PUBLISH_REQUEST_FAILED' }, 500);
-    console.error(`Route execution failed: ${pathname}`, err);
-    return json(res, { error: 'Internal Server Error' }, 500);
-  }
+  // Keep the blocked-write marker in scope even through nested/outer catches.
+  await runWithAppWriteContext(async () => {
+    try {
+      await route.handler(req, res);
+    } catch (err) {
+      if (appWriteWasBlocked()) return json(res, { error: 'AUTH_DB_BUSY' }, 503);
+      if (res.authRoute) return json(res, { error: 'AUTH_REQUEST_FAILED' }, 500);
+      if (cameraPath(pathname)) return cameraError(res, err, json);
+      if (res.publishRoute) return json(res, { error: 'PUBLISH_REQUEST_FAILED' }, 500);
+      console.error(`Route execution failed: ${pathname}`, err);
+      return json(res, { error: 'Internal Server Error' }, 500);
+    }
+  });
 }
 
 let streamExpiryMonitorInterval = null;

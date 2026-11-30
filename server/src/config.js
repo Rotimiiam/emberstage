@@ -49,11 +49,11 @@ export const config = {
   get ENCRYPTION_SECRET() { return process.env.ENCRYPTION_SECRET || 'default-super-secret-emberstage-encryption-key-for-mvp-setup'; },
   
   // Account authentication: never reuse streaming/Nango credentials.
+  get AUTH_SECRET() { return process.env.AUTH_SECRET || null; },
   get AUTH_GOOGLE_CLIENT_ID() { return process.env.AUTH_GOOGLE_CLIENT_ID || null; },
   get AUTH_GOOGLE_CLIENT_SECRET() { return process.env.AUTH_GOOGLE_CLIENT_SECRET || null; },
   get AUTH_FACEBOOK_CLIENT_ID() { return process.env.AUTH_FACEBOOK_CLIENT_ID || null; },
   get AUTH_FACEBOOK_CLIENT_SECRET() { return process.env.AUTH_FACEBOOK_CLIENT_SECRET || null; },
-  get AUTH_FACEBOOK_API_VERSION() { return process.env.AUTH_FACEBOOK_API_VERSION || 'v25.0'; },
   get AUTH_TWITCH_CLIENT_ID() { return process.env.AUTH_TWITCH_CLIENT_ID || null; },
   get AUTH_TWITCH_CLIENT_SECRET() { return process.env.AUTH_TWITCH_CLIENT_SECRET || null; },
 
