@@ -57,6 +57,15 @@ are retained for audit but are not part of this daily path.
 
 Emberstage's control plane uses Nango for Twitch, YouTube, and Facebook Page or personal-profile connections. Set `NANGO_BASE_URL`, `NANGO_CONNECT_BASE_URL`, and the server-only `NANGO_SECRET_KEY` as described in `server/.env.example`. Self-hosting removes the Nango Cloud connection quota, not provider approval requirements or infrastructure limits.
 
+## Dedicated Google / YouTube OAuth — 30 November 2026
+
+- Project: `warm-access-516307-a6` (`Emberstage OAuth`). Client: `743673482671-4t07t72n7vo50ie4ak24ufdei2e7suls.apps.googleusercontent.com`, named `Emberstage YouTube (Nango)`.
+- YouTube Data API v3 is enabled. The requested scope remains `https://www.googleapis.com/auth/youtube`; the exact callback is `https://nango.emberstage.live/oauth/callback` in both Nango environments.
+- The isolated external app is **In production**, but Google app verification is still required. Production publishing status does not remove the unverified user cap. Other Google apps were not published or reconfigured by this step.
+- Homepage <https://emberstage.live/> links to the approved public <https://emberstage.live/privacy> and <https://emberstage.live/terms> pages; domain ownership is verified.
+- The running portal's Nango key was matched to `prod`, environment ID `1`, account ID `0`. Its `youtube` integration is row `3`; `dev` is environment `2`, integration row `1`. A connection ID alone does not identify an environment.
+- **Checkpoint:** the new Google credential pair has not yet been installed in Nango, and YouTube has not been reauthorized or provider access verified. Credential transfer awaits the operator's browser clipboard permission. Existing Nango credentials and Facebook integrations are unchanged; no publishing test was performed.
+
 ## Facebook Pages & Profiles
 
 1. Create/configure a Meta developer app with Facebook Login and the Page/Live Video capabilities required by your app's use case. Use an account with permission to create content on the intended Page or Profile.
