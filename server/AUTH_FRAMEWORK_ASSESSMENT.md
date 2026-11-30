@@ -5,6 +5,10 @@ production-ready replacement.** The live portal still uses the existing custom
 auth implementation. This assessment changed no production code, credentials,
 provider settings, database or service, and added no server dependency.
 
+This records the assessment checkpoint. The subsequent isolated implementation
+is documented in [ACCOUNT_AUTH.md](ACCOUNT_AUTH.md#isolated-better-auth-implementation--not-deployed).
+It adds the pinned dependency on `feat/better-auth-migration`, not to production.
+
 ## Decision
 
 Better Auth fits the existing Node 24 HTTP service and SQLite database without a

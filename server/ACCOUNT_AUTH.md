@@ -19,11 +19,81 @@ before callback verification. Real-user OAuth completion remains untested.
 Facebook remains app-role only while its app is unpublished/unreviewed.
 See `deploy/personal-aws/README.md` for source pins and deployment evidence.
 
+## Isolated Better Auth implementation — not deployed
+
+Branch `feat/better-auth-migration` implements pinned Better Auth 1.7.29. The live
+release above still uses custom auth; the later sections describe that release,
+not the framework's transport or storage defaults.
+Importer/schema commit: `b289f3a`. Runtime integration: `96b5073`. Both are pushed
+on the isolated branch, not deployed.
+
+The framework owns password hashing, OAuth state/PKCE, identity association and
+signed, database-revocable 24-hour sessions. Application code retains workspace
+permissions, device authority, SES confirmation and provisioning. Only mapped
+routes are exposed; default token, reset and GET-confirmation routes are closed.
+
+- `users` remains the sole user store, with original IDs, email bytes, password
+  bytes, verification flags and business references preserved. `auth_email` is a
+  canonical lookup derivative. New passwords use the maintained hash; imported
+  passwords use the explicit `emberstage-v1:` verifier tag.
+- `scripts/migrate-auth.js` is read-only by default. A populated database requires
+  a stopped-service, separately authorized `--execute --accept-web-reauth` import.
+  Schema and backfill share one transaction; collisions and unsupported Auth0
+  identities stop the import. Startup never silently imports populated data.
+- File-backed auth uses a second native SQLite handle on the same file. The
+  public Kysely transaction adapter provisions user, workspace, owner membership,
+  confirmation reservation and credential atomically. Password prehashing occurs
+  before that transaction; application write helpers fail fast while it is open.
+  Delivery happens after commit; an uncertain send retains the pending account.
+- Existing unsigned `session_id` credentials are not adopted. The new signed
+  `session_id` / production `__Secure-session_id` requires web reauthentication;
+  device sessions are unchanged. Confirmation remains an authenticated, CSRF-bound
+  one-use POST and revokes all framework sessions, without automatic sign-in.
+- Implicit matching-email linking is disabled. Explicit linking requires the
+  exact recent callback session, existing ownership and confirmation policy.
+  Different provider emails do not change the original account/workspace/email.
+  Last-method unlink is blocked; imported legacy-provider unlink is deliberately
+  blocked to prevent old-code rollback reviving that identity. No linking UI was
+  added.
+- Google uses maintained generic OIDC signature/issuer/audience/nonce validation
+  plus strict claim checks, not the native decoded-token callback. Facebook rejects
+  ID-token login and retains maintained app/subject validation. Twitch uses the
+  maintained generic S256 flow and validated client/subject/scope. OAuth tokens
+  are omitted on account creation and update and prohibited by SQL constraints.
+
+Local Node 24.22.1 checks passed: 73 auth/import/router/business checks, 49
+existing camera checks and the new pending-owner camera denial. The final
+three affected logout/pending/camera cases passed after cookie-alias cleanup.
+These are scoped synthetic checks, not a full-suite or real-provider result.
+
+Before any live cutover:
+
+1. Rehearse the exact guest-built release and data migration with code-only,
+   data-preserving rollback. Do not restore an older database. Explicit web
+   reauthentication must also invalidate retained legacy `web_sessions` at
+   cutover, so old-code rollback cannot revive unsigned credentials. The offline
+   importer retains those rows; it is not the activation transaction. Preflight
+   device workspaces for a valid owner before switching authorization policies.
+2. Generate an independent `AUTH_SECRET` on-host (at least 32 characters, distinct
+   from `ENCRYPTION_SECRET`), without rotating SES/Nango/broadcast credentials.
+3. Add the framework callbacks to the existing dedicated account apps, retaining
+   old callbacks for rollback: `/api/auth/callback/google`,
+   `/api/auth/callback/facebook`, `/api/auth/callback/twitch`. Do not repeat consumed
+   credential staging. Twitch registration/activation remains a separate task.
+4. Verify real provider completion and SES acceptance. Synthetic provider tests
+   do not prove those outcomes. Facebook remains app-role-only.
+5. Review provider HTTP resource limits: the SDK token exchange refuses redirects,
+   but it does not reproduce the old whole-exchange 15-second / 64-KiB caps. No
+   global fetch monkeypatch, SDK fork or unreviewed workaround is installed.
+6. Obtain separate cutover authorization, including web re-login impact and the
+   resolved transport policy. Local implementation does not authorize deployment.
+
 ## Provider apps
 
-The [framework assessment](AUTH_FRAMEWORK_ASSESSMENT.md) recommends Better Auth
-as a conditional migration candidate. It is not installed or activated in this
-server; the contract below still describes the live custom implementation.
+The [framework assessment](AUTH_FRAMEWORK_ASSESSMENT.md) explains the choice and
+incompatible defaults. Better Auth is installed on the isolated implementation
+branch, not activated on the live server. The contract below describes live
+custom authentication.
 
 With `APP_BASE_URL=https://account.emberstage.live`, register these exact URLs:
 
