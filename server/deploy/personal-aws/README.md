@@ -1,9 +1,39 @@
 # Dedicated personal AWS account portal
 
+## Live completed-OAuth notice fix (2026-11-30)
+
+Owner-authorized `9c4c96c` is live in release
+`8674b919daa1abf1651baf142d3133f1ba634cedd84d86a05adc8fc836e44054`.
+Only `server/public/app.js` changed over the authoritative `ae878bd8` base;
+all other 28 manifest files and the SES dependency tree stayed exact.
+The new JavaScript SHA256 is
+`281ccdc415b78e2186538aea7b825e65796753dd6f89b8d18cc90fd08b669222`.
+It clears only pending OAuth instructions after an authoritative connected
+response, including the blocked-popup link, without hiding connector errors.
+
+The narrowed controller
+`bf1d615e29e0c2a30291c3051220796a3c0658868e9f902faa425158e447466f`
+passed independent review and six safety checks, then executed once with all
+five deployment markers. Five new notice regressions passed; the five remaining
+legacy fake-DOM failures reproduced against unmodified HEAD JavaScript.
+Independent guest checks proved database identity/integrity, runtime secrets,
+SES/nginx/systemd configuration, dependency bytes and the rollback base preserved.
+The owner's existing browser session loaded the new code and showed Speed Streams
+connected without the old notice: zero destinations enabled, no broadcast selected.
+No reauthorization, broadcast creation, enablement or publishing was performed.
+
+Measured restart/hash window: 1420ms; transaction: 3572ms; automatic restarts: zero.
+These are not per-user downtime guarantees. Retain `ae878bd8` for code-only rollback,
+never restore an older database. The root600 journal is
+`/var/backups/emberstage/static-release-8674b919daa1abf1651baf142d3133f1ba634cedd84d86a05adc8fc836e44054.json`.
+Current 29-entry manifest SHA256:
+`2b13d52201a4625e822eff4f2615784340e885c8982a2807b6193f6713a2b643`.
+The controller binding is consumed; future releases require fresh live bindings.
+
 ## Live Light/Dark portal and inline fonts (2026-11-30)
 
 The owner authorized deployment of the approved portal UI from `becf0a1`.
-Current release: `ae878bd89cf070bd3ee8a037667c18a779a8ea88e69101f3dea74ab02f4682fb`.
+Retained release: `ae878bd89cf070bd3ee8a037667c18a779a8ea88e69101f3dea74ab02f4682fb`.
 Public portal: **https://account.emberstage.live/app**.
 Theme-control approval: Stitch `7c8bdd89a6114f03858fe5d829f5a309`.
 
