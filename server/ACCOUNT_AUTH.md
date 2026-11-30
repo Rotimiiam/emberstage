@@ -50,13 +50,15 @@ expanded to retain the full mark, and category **Utility and productivity**
 (`807`) was saved. A fresh reload cleared the missing-icon/category banner;
 this is not App Review approval or publication.
 
-Meta now requires separate owner password confirmation to reveal the app
-secret, despite the authenticated dashboard. No Facebook key was armed or
-secret staged while waiting for that confirmation.
+After owner password confirmation, the reviewed helper received the encrypted
+Facebook pair and returned `STAGED`. A reload then masked the browser secret.
+Facebook's arm/consume is completed and must not replay. Its root-only staging
+is not runtime activation, provider acceptance, App Review approval or
+publication.
 
 Twitch app registration still awaits owner 2FA. Backend `afa3f31` and approved
-controls `8645baa` are pushed, not deployed. Google staging is complete; do not
-repeat it when resuming Facebook/Twitch setup.
+controls `8645baa` are pushed, not deployed. Google and Facebook staging are
+complete; do not repeat either when resuming Twitch setup.
 
 Public `GET /api/auth/config` exposes `google`, `facebook`, `twitch`, each with
 `enabled`, `startUrl`, and `signupUrl`. No client secret or provider token is
