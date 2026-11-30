@@ -17,15 +17,12 @@ import time
 import urllib.error
 import urllib.request
 
-OLD = 'f8620d63907cd71902cfb6ca6d4d3e27ef79be72bf37644c53e61f3af347957a'
-SOURCE_MANIFEST_SHA256 = '543ace85272cd1f2a333f1e5f02f8b08023e7247ceb50b739aa10baefb9267b3'
+OLD = 'ae878bd89cf070bd3ee8a037667c18a779a8ea88e69101f3dea74ab02f4682fb'
+SOURCE_MANIFEST_SHA256 = 'c0b5da2bb031a8af7b4921ceb3f193eacf789798cce0efb88424bd1ce7dd52be'
 SOURCE_DEPENDENCY_TREE_SHA256 = 'aa140309070baa0789fb9cd71ab968656b32d0756a1632663cd0216340e1b82a'
 INSTANCE = 'i-0c84a5d8668e47d8b'
 ORIGIN = 'https://account.emberstage.live'
-ALLOWED = {'server/public/app.html', 'server/public/app.css', 'server/public/app.js',
-           'assets/brand/favicon.svg', 'assets/brand/emberstage-logo.svg',
-           'assets/brand/emberstage-wordmark.svg',
-           'assets/css/emberstage_brand.css'}
+ALLOWED = {'server/public/app.js'}
 PROTECTED = ['/etc/emberstage/runtime.env', '/etc/nginx/nginx.conf',
              '/etc/nginx/emberstage-tls.conf', '/etc/systemd/system/emberstage.service',
              '/etc/systemd/system/emberstage.service.d/ses.conf',
