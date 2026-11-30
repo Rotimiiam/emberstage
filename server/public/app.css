@@ -63,8 +63,7 @@
 }
 
 /* Exact palettes from the approved light and current dark Stitch exports. */
-@media (prefers-color-scheme: dark) {
-  :root {
+:root:where([data-theme="dark"]) {
     --bg-deep: #0f141a;
     --bg-base: #0f141a;
     --bg-panel: #171c22;
@@ -109,7 +108,6 @@
     --auth-fallback: linear-gradient(#0a0f14, #171c22);
     --avatar-surface: var(--surface-high);
     --avatar-color: var(--primary);
-  }
 }
 
 [hidden] { display: none !important; }
@@ -1224,9 +1222,9 @@ body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) 
 .billing-detail-row > strong { font-weight: 500; }
 .billing-return-notice > div:first-child { display: grid; gap: 5px; }
 .billing-return-notice .panel-actions { margin-top: 12px; }
-@media (max-width: 900px) and (prefers-color-scheme: dark) {
-  .subscription-hero { grid-template-columns: minmax(0, 1fr); }
-  .subscription-price-panel { text-align: left; }
+@media (max-width: 900px) {
+  :root[data-theme="dark"] .subscription-hero { grid-template-columns: minmax(0, 1fr); }
+  :root[data-theme="dark"] .subscription-price-panel { text-align: left; }
 }
 @media (max-width: 720px) {
   .subscription-hero { grid-template-columns: minmax(0, 1fr); gap: 18px; }
@@ -2209,6 +2207,19 @@ body:has(#portal-loading:not([hidden])) .portal-backdrop {
 .studio-icon-btn svg { width: 18px; height: 18px; }
 .studio-icon-btn:hover,
 .studio-icon-btn:focus-visible { background: var(--surface-low); color: var(--text-main); outline: none; }
+.portal-theme-toggle {
+  flex: 0 0 36px;
+  border: 1px solid var(--line);
+  background: var(--surface-low);
+  color: var(--text-main);
+}
+.portal-theme-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.portal-theme-toggle .theme-sun { display: none; }
+:root[data-theme="dark"] .portal-theme-toggle .theme-sun { display: block; }
+:root[data-theme="dark"] .portal-theme-toggle .theme-moon { display: none; }
+.auth-card-head { position: relative; }
+.auth-card-head > h2 { padding-right: 48px; }
+.auth-theme-toggle { position: absolute; top: 0; right: 0; }
 .studio-upgrade { min-height: 34px; padding: 6px 12px; border-radius: 8px; }
 .portal-app .operator-avatar {
   width: 36px;

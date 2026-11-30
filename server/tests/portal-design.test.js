@@ -45,6 +45,79 @@ test('Stitch themes: both palettes and the shader remain available', () => {
   assert.match(js, /ANIMATION_258_SOURCE_SHA256 = '[a-f0-9]{64}'/);
 });
 
+function themeHarness({ saved = null, dark = false, storageBlocked = false } = {}) {
+  const attributes = () => ({
+    attrs: {}, callbacks: {},
+    setAttribute(name, value) { this.attrs[name] = value; },
+    addEventListener(name, callback) { this.callbacks[name] = callback; }
+  });
+  const buttons = [attributes(), attributes()];
+  const root = { dataset: {} };
+  const storage = new Map(saved === null ? [] : [['emberstage.portal.theme', saved]]);
+  const media = { matches: dark, addEventListener(_name, callback) { this.change = callback; } };
+  const shaderDraws = [];
+  const window = {
+    matchMedia: () => media,
+    localStorage: {
+      getItem(key) { if (storageBlocked) throw new Error('Storage blocked'); return storage.get(key) ?? null; },
+      setItem(key, value) { if (storageBlocked) throw new Error('Storage blocked'); storage.set(key, value); }
+    },
+    __emberstageBackdrop: { draw(time) { shaderDraws.push({ theme: root.dataset.theme, time }); } }
+  };
+  const document = { documentElement: root, querySelectorAll: () => buttons };
+  const context = vm.createContext({ window, document });
+  const controller = js.match(/^function initPortalTheme\([^]*?^\}/m)?.[0];
+  assert.ok(controller, 'the portal must initialize its manual theme control');
+  vm.runInContext(controller, context);
+  context.initPortalTheme();
+  return { root, buttons, storage, media, shaderDraws };
+}
+
+test('theme switch: manual choice overrides the OS, updates both controls and shader, and survives reload', () => {
+  const h = themeHarness({ saved: 'light', dark: true });
+  assert.equal(h.root.dataset.theme, 'light');
+  assert.equal(h.buttons[0].attrs['aria-label'], 'Switch to dark mode');
+  h.buttons[0].callbacks.click();
+  assert.equal(h.root.dataset.theme, 'dark');
+  assert.equal(h.storage.get('emberstage.portal.theme'), 'dark');
+  assert.equal(h.buttons[1].attrs['aria-label'], 'Switch to light mode');
+  assert.equal(h.shaderDraws.at(-1).theme, 'dark');
+  h.media.matches = false;
+  h.media.change();
+  assert.equal(h.root.dataset.theme, 'dark');
+  assert.equal(themeHarness({ saved: h.storage.get('emberstage.portal.theme'), dark: false }).root.dataset.theme, 'dark');
+  h.buttons[1].callbacks.click();
+  assert.equal(h.root.dataset.theme, 'light');
+  assert.equal(h.shaderDraws.at(-1).theme, 'light');
+});
+
+test('theme switch: system changes apply only before a manual choice, even when storage is blocked', () => {
+  const h = themeHarness({ storageBlocked: true });
+  assert.equal(h.root.dataset.theme, 'light');
+  h.media.matches = true;
+  h.media.change();
+  assert.equal(h.root.dataset.theme, 'dark');
+  h.buttons[0].callbacks.click();
+  assert.equal(h.root.dataset.theme, 'light');
+  h.media.change();
+  assert.equal(h.root.dataset.theme, 'light');
+});
+
+test('theme switch: saved light mode is applied before the stylesheet without trusting invalid preferences', () => {
+  const early = html.match(/<script id="portal-theme-init">([^]*?)<\/script>/)?.[1];
+  assert.ok(early);
+  assert.ok(html.indexOf('id="portal-theme-init"') < html.indexOf('href="/app/app.css"'));
+  for (const [saved, expected] of [['light', 'light'], ['dark', 'dark'], ['invalid', 'dark']]) {
+    const document = { documentElement: { dataset: {} } };
+    const window = { localStorage: { getItem: () => saved }, matchMedia: () => ({ matches: true }) };
+    vm.runInNewContext(early, { window, document });
+    assert.equal(document.documentElement.dataset.theme, expected);
+  }
+  assert.match(css, /:root:where\(\[data-theme="dark"\]\)/);
+  assert.doesNotMatch(css, /prefers-color-scheme:\s*dark/);
+  assert.equal([...html.matchAll(/\bdata-theme-toggle\b/g)].length, 2);
+});
+
 test('Stitch layout: headings do not style Channels content and active navigation styles stay scoped', () => {
   for (const block of css.matchAll(/([^{}]+)\{([^{}]*font-size[^{}]*)\}/g)) {
     assert.doesNotMatch(block[1], /channels-slot/);
@@ -108,7 +181,7 @@ test('shader themes: a reduced-motion theme change redraws without allocating an
     matchMedia: query => query.includes('color-scheme') ? theme : motion,
     requestAnimationFrame() { frames++; return frames; }, cancelAnimationFrame() {}
   };
-  const document = { hidden: false, querySelector: () => root, getElementById: () => canvas, addEventListener() {} };
+  const document = { documentElement: { dataset: {} }, hidden: false, querySelector: () => root, getElementById: () => canvas, addEventListener() {} };
   const context = vm.createContext({ window, document, Float32Array, vs: 'vertex', fs: lightFragment, darkFs: darkFragment,
     BACKDROP_MAX_EDGE: 1280, ANIMATION_258_SOURCE_SHA256: 'light-source', ANIMATION_33_SOURCE_SHA256: 'dark-source' });
   vm.runInContext(js.match(/^function backdropReducedMotion\([^]*?^\}/m)[0] + '\n' + js.match(/^function mountPortalBackdrop\([^]*?^\}/m)[0], context);
@@ -123,6 +196,15 @@ test('shader themes: a reduced-motion theme change redraws without allocating an
   assert.equal(frames, 0);
   assert.equal(programs, 2);
   assert.equal(buffers, 1);
+  document.documentElement.dataset.theme = 'light';
+  window.__emberstageBackdrop.draw(0);
+  assert.equal(draws.at(-1), lightFragment, 'manual light overrides the OS dark shader');
+  document.documentElement.dataset.theme = 'dark';
+  window.__emberstageBackdrop.draw(0);
+  assert.equal(draws.at(-1), darkFragment);
+  assert.equal(programs, 2);
+  assert.equal(buffers, 1);
+  document.documentElement.dataset.theme = 'light';
   theme.matches = false;
   listeners.theme();
   assert.equal(draws.at(-1), lightFragment);

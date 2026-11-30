@@ -57,6 +57,7 @@ function boot({ hash = '', cookie = '_csrf=csrf-test', routes = {} } = {}) {
     hash
   };
   const document = {
+    documentElement: { dataset: {} },
     cookie,
     visibilityState: 'visible',
     hidden: false,

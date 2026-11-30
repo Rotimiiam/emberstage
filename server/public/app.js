@@ -1,5 +1,39 @@
 // Emberstage Portal SPA
 
+function initPortalTheme() {
+  const key = 'emberstage.portal.theme';
+  const root = document.documentElement;
+  const query = window.matchMedia('(prefers-color-scheme: dark)');
+  const buttons = document.querySelectorAll('[data-theme-toggle]');
+  let preference;
+  try {
+    const saved = window.localStorage.getItem(key);
+    if (saved === 'light' || saved === 'dark') preference = saved;
+  } catch {}
+  function apply(theme) {
+    root.dataset.theme = theme;
+    const label = theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
+    for (const button of buttons) {
+      button.setAttribute('aria-label', label);
+      button.setAttribute('title', label);
+    }
+    window.__emberstageBackdrop?.draw(0);
+  }
+  apply(preference || (query.matches ? 'dark' : 'light'));
+  for (const button of buttons) {
+    button.addEventListener('click', () => {
+      preference = root.dataset.theme === 'dark' ? 'light' : 'dark';
+      try { window.localStorage.setItem(key, preference); } catch {}
+      apply(preference);
+    });
+  }
+  const followSystem = () => {
+    if (!preference) apply(query.matches ? 'dark' : 'light');
+  };
+  if (query.addEventListener) query.addEventListener('change', followSystem);
+  else query.addListener(followSystem);
+}
+
 function getCookie(name) {
   const value = `; ${document.cookie}`;
   const parts = value.split(`; ${name}=`);
@@ -3148,6 +3182,7 @@ function setupEventListeners() {
 async function init() {
   takeVerifyTokenFromLocation();
   primeBillingReturnFlowFromLocation();
+  initPortalTheme();
   setupEventListeners();
   const sessionAbort = trackAbort();
   beginStartupHold();
@@ -3400,7 +3435,10 @@ function mountPortalBackdrop() {
   if (!programs.light || !programs.dark) return;
   const themeQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
   const motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-  const activeTheme = () => themeQuery?.matches ? 'dark' : 'light';
+  const activeTheme = () => {
+    const choice = document.documentElement.dataset.theme;
+    return choice === 'light' || choice === 'dark' ? choice : themeQuery?.matches ? 'dark' : 'light';
+  };
 
   const buffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);

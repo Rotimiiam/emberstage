@@ -7,6 +7,15 @@
   <link rel="shortcut icon" href="/assets/brand/favicon.svg">
   <title>Emberstage Portal</title>
   <!-- Light exports d5b1e53e4e8e46a2ad73b80de223014d, 2d61c85e463143d59a33cfc393099989, b13165b258694a2e8f713a7d0c7d01bd, 1b486cdb68444b66bfa582986130b55a, 6f99c828790b4476ae766b5171d8e53c; shader 7483cb548fa349a591ff187914ed9ed3. Email confirmation 568b2ff445334d09a5e6637e7a7f18d1. -->
+  <!-- Theme control approved in Stitch 7c8bdd89a6114f03858fe5d829f5a309. -->
+  <script id="portal-theme-init">
+(() => {
+  let choice;
+  try { choice = window.localStorage.getItem('emberstage.portal.theme'); } catch {}
+  document.documentElement.dataset.theme = choice === 'light' || choice === 'dark'
+    ? choice : window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+})();
+  </script>
   <script id="portal-fonts-init">
 /*
 Inter (Latin variable WOFF2, Google Fonts v20)
@@ -356,6 +365,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
           <section class="auth-card panel" aria-labelledby="auth-title">
             <div class="auth-card-head">
+              <button class="studio-icon-btn portal-theme-toggle auth-theme-toggle" type="button" data-theme-toggle aria-label="Switch to dark mode" title="Switch to dark mode">
+                <svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 4.5v2.2M12 17.3v2.2M4.5 12h2.2M17.3 12h2.2M6.7 6.7l1.6 1.6M15.7 15.7l1.6 1.6M17.3 6.7l-1.6 1.6M8.3 15.7l-1.6 1.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                <svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 13.2a8.3 8.3 0 0 1-9.4-9.4 8.3 8.3 0 1 0 9.4 9.4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
               <p id="auth-mode-label" class="eyebrow">Sign in</p>
               <h2 id="auth-title">Welcome back</h2>
               <p id="auth-subcopy" class="auth-subcopy">Sign in to manage your workspace and production decks.</p>
@@ -460,6 +473,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
             </div>
             <div class="studio-top-actions">
               <button id="studio-upgrade-btn" class="btn studio-upgrade" type="button" data-action="open-view" data-view="workspace" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-13h-7l1-7Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg><span>Upgrade</span></button>
+              <button class="studio-icon-btn portal-theme-toggle" type="button" data-theme-toggle aria-label="Switch to dark mode" title="Switch to dark mode">
+                <svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 4.5v2.2M12 17.3v2.2M4.5 12h2.2M17.3 12h2.2M6.7 6.7l1.6 1.6M15.7 15.7l1.6 1.6M17.3 6.7l-1.6 1.6M8.3 15.7l-1.6 1.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                <svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 13.2a8.3 8.3 0 0 1-9.4-9.4 8.3 8.3 0 1 0 9.4 9.4Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
               <button id="refresh-portal-btn" class="studio-icon-btn" type="button" aria-label="Refresh workspace">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
               </button>
