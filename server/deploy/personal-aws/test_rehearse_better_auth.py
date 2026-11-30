@@ -84,6 +84,15 @@ class RunnerContractTests(unittest.TestCase):
                 patch.object(Path, 'read_text', side_effect=read_text, autospec=True), \
                 patch.object(c, 'database_identity', return_value=[4, 5]):
             r.namespace_guard(c, launch)
+            with patch.object(Path, 'read_text', lambda path:
+                    '' if str(path) == '/proc/net/route' else read_text(path)):
+                r.namespace_guard(c, launch)
+            for routes in ('unexpected-header\n',
+                    read_text(Path('/proc/net/route')) + 'lo 00000000 00000000 0001 0 0 0 00000000 0 0 0\n'):
+                with patch.object(Path, 'read_text', lambda path:
+                        routes if str(path) == '/proc/net/route' else read_text(path)), \
+                        self.assertRaises(r.RehearsalBlocked):
+                    r.namespace_guard(c, launch)
             for name in actual:
                 bad = copy.deepcopy(launch)
                 bad['parent_namespaces'][name] = actual[name]

@@ -104,7 +104,12 @@ def namespace_guard(c, launch):
     require(all(not any(field.startswith(('shared:', 'master:')) for field in line.split(' - ', 1)[0].split()[6:])
         for line in mounts))
     require(Path('/proc/1/ns/pid').stat().st_ino == actual['pid'])
-    require(len(Path('/proc/net/route').read_text().splitlines()) == 1)
+    routes = Path('/proc/net/route').read_text().splitlines()
+    # Fresh namespaces can have no IPv4 FIB/header until loopback is raised.
+    # Both empty and header-only mean no routes; never admit a route row.
+    require(not routes or (len(routes) == 1 and routes[0].split() ==
+        ['Iface', 'Destination', 'Gateway', 'Flags', 'RefCnt', 'Use', 'Metric',
+         'Mask', 'MTU', 'Window', 'IRTT']))
     require([line.split(':', 1)[0].strip() for line in Path('/proc/net/dev').read_text().splitlines()
         if ':' in line] == ['lo'])
     identity = c.database_identity()

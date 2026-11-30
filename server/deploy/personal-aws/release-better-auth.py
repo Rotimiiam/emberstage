@@ -47,7 +47,7 @@ MAX_DB = 512 * 1024 * 1024
 # These bindings do not replace independent review or authorize activation.
 PAYLOAD_SHA256 = 'a7d33c9ed5815b58f61685e99f69ae70a1c14aebea52debeee77c2d3d49dd5be'
 NEW_DEPENDENCIES = 'e7d00a9922926a0c9aac41a43c12dd333ea8ec02aaafb5ba75dbc73db1b8243f'
-REHEARSAL_RUNNER_SHA256 = 'af2e8abb4b6d7c043d660102e24b61c9d84dfc8c46c426ea9615b1fab1912664'
+REHEARSAL_RUNNER_SHA256 = '25e810baf706672a5602c5702104c37f8604e09f5828f2d4797c360de1ce7ccf'
 CONTENT_HASHES = {
     'server/package-lock.json': '01b4e389f2e8a70d4a7a4ef3445e7c8912ac7d05a4b0792ec11cb1e424d5aedb',
     'server/package.json': '2488035c12261f0b1f2aa36ad9bc4fa7e07b2883dae27714691aca00fb14fff0',
