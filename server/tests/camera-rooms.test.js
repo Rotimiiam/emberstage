@@ -47,6 +47,37 @@ async function request(url, { method = 'GET', body, headers = {}, native = false
 }
 const auth = { authorization: `Bearer ${deviceToken}` };
 
+test('phone diagnostic events are correlated markers without room authority or payload data', () => {
+  const events = [];
+  const store = new CameraRooms({ now: () => 1_000_000, diagnostic: event => events.push(event) });
+  const created = store.createGuest({ socket: { remoteAddress: '192.0.2.44' }, headers: {} }).room;
+  const room = store.get(created.id);
+  const claim = store.claim(room, fingerprint);
+  store.approve(room, { claim_id: claim.claim_id, fingerprint });
+  store.renew(room);
+  store.revoke(room);
+
+  assert.deepEqual(events.map(event => event.event), [
+    'ROOM_CREATED', 'CLAIMED', 'APPROVED', 'ACTIVE_GRANT_RENEWED', 'ROOM_REVOKED'
+  ]);
+  for (const event of events) {
+    assert.deepEqual(Object.keys(event).sort(), ['count', 'event', 'marker', 'ref']);
+    assert.match(event.ref, /^[0-9a-f]{12}$/);
+    assert.equal(event.ref.includes(created.id), false);
+  }
+  const serialized = JSON.stringify(events);
+  for (const secret of [created.id, created.operator_capability, created.join_url, fingerprint, claim.code, claim.claim_id])
+    assert.equal(serialized.includes(secret), false);
+});
+
+test('phone diagnostics never affect signaling when the log sink throws', () => {
+  const store = new CameraRooms({ now: () => 2_000_000, diagnostic: () => { throw new Error('sink'); } });
+  const created = store.createGuest({ socket: { remoteAddress: '192.0.2.45' }, headers: {} }).room;
+  const room = store.get(created.id);
+  const claim = store.claim(room, fingerprint);
+  assert.deepEqual(store.approve(room, { claim_id: claim.claim_id, fingerprint }), { ok: true });
+});
+
 test('Android association is public HTTPS metadata for the exact camera APK certificate', async () => {
   const response = await request('/.well-known/assetlinks.json', {
     headers: { host: 'live.emberstage.live', origin: undefined }
@@ -298,7 +329,12 @@ test('marker-only failures, body limits, absent/cross origins and disabled gate 
   } finally { console.error = original; process.env.CAMERA_ROOMS_ENABLED = 'true'; }
   for (const file of ['camera-rooms.js']) {
     const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
-    assert.ok(!/console\.|nangoClient|workerManager|ffmpeg|child_process/.test(source));
+    const writer = source.match(/function writeCameraDiagnostic\(entry\) \{[\s\S]*?\n\}/)?.[0];
+    assert.ok(writer, 'camera diagnostics have one dedicated writer');
+    assert.match(writer, /console\.info\(`camera_diag ref=\$\{entry\.ref\} event=\$\{entry\.event\} count=\$\{entry\.count\}`/);
+    assert.ok(!/console\.|nangoClient|workerManager|ffmpeg|child_process/.test(source.replace(writer, '')));
+    assert.deepEqual([...writer.matchAll(/\$\{([^}]+)\}/g)].map(m => m[1]),
+      ['entry.ref', 'entry.event', 'entry.count', 'entry.marker']);
   }
 });
 test('revoked owner device invalidates publisher access immediately', async () => {

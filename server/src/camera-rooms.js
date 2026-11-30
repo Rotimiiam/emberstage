@@ -9,6 +9,14 @@ const GUEST_ORIGIN = 'https://live.emberstage.live';
 const fingerprintPattern = /^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/;
 const digest = value => crypto.createHash('sha256').update(value).digest();
 const token = () => crypto.randomBytes(32).toString('base64url');
+const DIAGNOSTIC_EVENTS = new Set(['ROOM_CREATED', 'CLAIMED', 'APPROVED', 'ACTIVE_GRANT_RENEWED',
+  'OFFER_ACCEPTED', 'ANSWER_ACCEPTED', 'CANDIDATE_QUEUED', 'CANDIDATE_IGNORED', 'ROOM_REVOKED', 'REQUEST_REJECTED']);
+const diagnosticRef = id => typeof id === 'string' && id.length > 0 && id.length <= 128
+  ? digest(id).subarray(0, 6).toString('hex') : '000000000000';
+function writeCameraDiagnostic(entry) {
+  console.info(`camera_diag ref=${entry.ref} event=${entry.event} count=${entry.count}`+
+    (entry.marker ? ` marker=${entry.marker}` : ''));
+}
 class CameraError extends Error {
   constructor(marker, status = 400) { super(marker); this.status = status; }
 }
@@ -40,9 +48,17 @@ const equal = (value, expected) => typeof value === 'string' && value.length <= 
 
 // Deliberately volatile: restart invalidates every capability and generation.
 export class CameraRooms {
-  constructor({ now = Date.now, maxRooms = 128 } = {}) {
+  constructor({ now = Date.now, maxRooms = 128, diagnostic = () => {} } = {}) {
     this.now = now; this.maxRooms = Math.min(maxRooms, 128); this.rooms = new Map();
     this.guestClients = new Map(); this.prefixSalt = crypto.randomBytes(32);
+    this.diagnostic = typeof diagnostic === 'function' ? diagnostic : () => {};
+  }
+  log(event, roomId, count = 0, marker = '') {
+    if (!DIAGNOSTIC_EVENTS.has(event)) return;
+    const safeCount = Number.isInteger(count) ? Math.max(0, Math.min(65535, count)) : 0;
+    const safeMarker = typeof marker === 'string' && /^CAMERA_[A-Z0-9_]{1,48}$/.test(marker) ? marker : '';
+    try { this.diagnostic({ ref: diagnosticRef(roomId), event, count: safeCount, marker: safeMarker }); }
+    catch { /* diagnostic output must never change signaling behavior */ }
   }
   sweep() {
     for (const [id, room] of this.rooms) if (room.deadline <= this.now()) this.rooms.delete(id);
@@ -86,6 +102,7 @@ export class CameraRooms {
     const id = token(), operator = token(), publisher = token(), deadline = this.now() + TTL;
     this.rooms.set(id, { id, guest: true, operatorHash: digest(operator), capabilityHash: digest(publisher), deadline,
       active: false, phase: 'waiting', claim: null, offer: null, answer: null, embeddedCandidates: { device: 0, publisher: 0 }, ignoredCandidates: { device: 0, publisher: 0 }, candidates: { device: [], publisher: [] } });
+    this.log('ROOM_CREATED', id);
     return { room: { id, join_url: `${GUEST_ORIGIN}/camera/join/${id}#capability=${publisher}`,
       expires_at: new Date(deadline).toISOString(), operator_capability: operator } };
   }
@@ -97,6 +114,7 @@ export class CameraRooms {
     const id = token(), capability = token(), deadline = this.now() + TTL;
     this.rooms.set(id, { id, deviceId: device.id, workspaceId: device.workspace_id, capabilityHash: digest(capability), deadline,
       active: false, phase: 'waiting', claim: null, offer: null, answer: null, embeddedCandidates: { device: 0, publisher: 0 }, ignoredCandidates: { device: 0, publisher: 0 }, candidates: { device: [], publisher: [] } });
+    this.log('ROOM_CREATED', id);
     return { room: { id, join_url: `${origin}/camera/join/${id}#capability=${capability}`, expires_at: new Date(deadline).toISOString(), capability } };
   }
   get(id) { this.sweep(); const room = this.rooms.get(id); if (!room || (room.guest && room.phase === 'revoked')) fail('CAMERA_ROOM_UNAVAILABLE', 404); return room; }
@@ -123,12 +141,13 @@ export class CameraRooms {
     const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
     room.claim = { id: claimId, idHash: digest(claimId), fingerprint, code };
     room.phase = 'pending';
+    this.log('CLAIMED', room.id);
     return { claim_id: claimId, code, fingerprint };
   }
   approve(room, body) {
     this.live(room);
     if (room.phase !== 'pending' || !room.claim || body.claim_id !== room.claim.id || body.fingerprint !== room.claim.fingerprint) fail('CAMERA_APPROVAL_MISMATCH', 409);
-    room.phase = 'approved'; return { ok: true };
+    room.phase = 'approved'; this.log('APPROVED', room.id); return { ok: true };
   }
   renew(room) {
     this.live(room);
@@ -142,6 +161,7 @@ export class CameraRooms {
     if (!room.active || remaining <= RENEW_WINDOW) {
       room.deadline = now + ACTIVE_TTL;
       room.active = true;
+      this.log('ACTIVE_GRANT_RENEWED', room.id);
     }
     return { ok: true, expires_at: new Date(room.deadline).toISOString(), active: true };
   }
@@ -174,6 +194,7 @@ export class CameraRooms {
       if (embedded + room.candidates[side].length + room.ignoredCandidates[side] > 64) fail('CAMERA_CANDIDATE_LIMIT', 429);
       room.embeddedCandidates[side] = embedded;
       room[kind] = acceptedSdp; room.phase = kind === 'offer' ? 'offered' : 'answered';
+      this.log(kind === 'offer' ? 'OFFER_ACCEPTED' : 'ANSWER_ACCEPTED', room.id, embedded);
     } else {
       const c = body.candidate;
       if (!room.offer) fail('CAMERA_SIGNAL_ORDER', 409);
@@ -181,8 +202,13 @@ export class CameraRooms {
           !(c.sdpMid === null || (typeof c.sdpMid === 'string' && c.sdpMid.length <= 64)) ||
           !(c.sdpMLineIndex === null || (Number.isInteger(c.sdpMLineIndex) && c.sdpMLineIndex >= 0 && c.sdpMLineIndex <= 32))) fail('CAMERA_CANDIDATE_INVALID');
       if (room.candidates[side].length + room.embeddedCandidates[side] + room.ignoredCandidates[side] >= 64) fail('CAMERA_CANDIDATE_LIMIT', 429);
-      if (room.guest && guestCandidate(c.candidate) === 'tcp') room.ignoredCandidates[side]++;
-      else room.candidates[side].push({ candidate: c.candidate, sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex });
+      if (room.guest && guestCandidate(c.candidate) === 'tcp') {
+        room.ignoredCandidates[side]++;
+        this.log('CANDIDATE_IGNORED', room.id, room.ignoredCandidates[side]);
+      } else {
+        room.candidates[side].push({ candidate: c.candidate, sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex });
+        this.log('CANDIDATE_QUEUED', room.id, room.candidates[side].length);
+      }
     }
     return { ok: true };
   }
@@ -200,7 +226,7 @@ export class CameraRooms {
       ...(room.active && room.phase !== 'revoked' ? { active: true } : {}),
       ...(side === 'device' && room.claim && room.phase !== 'revoked' ? { claim_id: room.claim.id, code: room.claim.code, fingerprint: room.claim.fingerprint } : {}) };
   }
-  revoke(room) { this.live(room); room.phase = 'revoked'; room.claim = null; room.offer = room.answer = null; room.candidates = { device: [], publisher: [] }; return { ok: true }; }
+  revoke(room) { this.live(room); room.phase = 'revoked'; room.claim = null; room.offer = room.answer = null; room.candidates = { device: [], publisher: [] }; this.log('ROOM_REVOKED', room.id); return { ok: true }; }
 }
 
 export function cameraPath(pathname) { return pathname === '/api/device/camera-rooms' || pathname.startsWith('/api/camera/') || pathname.startsWith('/camera/'); }
@@ -239,7 +265,8 @@ export function cameraError(res, error, json) {
   return json(res, { error: error instanceof CameraError ? error.message : 'CAMERA_INTERNAL_FAILURE' }, error instanceof CameraError ? error.status : 500, { 'Cache-Control': 'no-store' });
 }
 
-export function installCameraRoutes({ addRoute, authAndAuthorize, json, config, deviceActive, store = new CameraRooms() }) {
+export function installCameraRoutes({ addRoute, authAndAuthorize, json, config, deviceActive, store }) {
+  store = store || new CameraRooms({ diagnostic: writeCameraDiagnostic });
   const page = fs.readFileSync(new URL('../public/camera.html', import.meta.url), 'utf8');
   const logo = fs.readFileSync(new URL('../../assets/brand/emberstage-logo.svg', import.meta.url));
   const font = fs.readFileSync(new URL('../public/camera-inter.ttf', import.meta.url));
@@ -248,9 +275,11 @@ export function installCameraRoutes({ addRoute, authAndAuthorize, json, config, 
   if (!style) throw new Error('CAMERA_STYLE_MISSING');
   const styleSource = `'sha256-${crypto.createHash('sha256').update(style).digest('base64')}'`;
   const wrap = (side, action, navigation = false) => async (req, res) => {
+    let diagnosticRoom = req.params.id || null;
     try {
       if (process.env.CAMERA_ROOMS_ENABLED !== 'true') fail('CAMERA_DISABLED', 503);
       const room = req.params.id ? store.get(req.params.id) : undefined;
+      if (room) diagnosticRoom = room.id;
       const guestStatic = ['script', 'logo', 'font', 'font-license'].includes(action) && req.headers.host === new URL(GUEST_ORIGIN).host;
       const origin = action === 'guest-create' ? guestCreateSecurity(req) : room?.guest || guestStatic ? guestCameraSecurity(req, navigation)
         : cameraSecurity(req, config.CAMERA_PUBLIC_ORIGIN, navigation, config.APP_BASE_URL);
@@ -328,7 +357,11 @@ export function installCameraRoutes({ addRoute, authAndAuthorize, json, config, 
         data = { sdp: room[action] };
       } else { data = store.signal(room, actor, action, body); status = 202; }
       return json(res, data, status, { 'Cache-Control': 'no-store' });
-    } catch (error) { return cameraError(res, error, json); }
+    } catch (error) {
+      store.log('REQUEST_REJECTED', diagnosticRoom, 0,
+        error instanceof CameraError ? error.message : 'CAMERA_INTERNAL_FAILURE');
+      return cameraError(res, error, json);
+    }
   };
   // Custom wrappers use the existing device validator and disallow cookie auth.
   // Feature flag is the explicit authorization gate for the new device allowlist.
