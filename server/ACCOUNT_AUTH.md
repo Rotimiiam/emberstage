@@ -42,8 +42,17 @@ Facebook **Emberstage Accounts**, app ID `1131786916500340`, is created but
 unpublished. Its exact account callback, privacy/terms URLs and data-deletion
 instructions URL (`https://emberstage.live/privacy#retention`) survived fresh
 reloads. The email permission Add action completed; App Review/public access
-and provider acceptance are not established. Meta requires a fresh owner login
-before secret staging can continue; no Facebook key was armed or secret staged.
+and provider acceptance are not established.
+
+The transparent 1024px E is `emberstage-mark-1024.png` (source `825aa23`),
+rasterized from the existing vector without replacing it. Meta's crop was
+expanded to retain the full mark, and category **Utility and productivity**
+(`807`) was saved. A fresh reload cleared the missing-icon/category banner;
+this is not App Review approval or publication.
+
+Meta now requires separate owner password confirmation to reveal the app
+secret, despite the authenticated dashboard. No Facebook key was armed or
+secret staged while waiting for that confirmation.
 
 Twitch app registration still awaits owner 2FA. Backend `afa3f31` and approved
 controls `8645baa` are pushed, not deployed. Google staging is complete; do not
