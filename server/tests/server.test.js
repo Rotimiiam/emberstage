@@ -16,7 +16,8 @@ process.env.SES_FROM_EMAIL = 'verified@example.com';
 process.env.FAKE_WORKERS = 'true';
 
 // Dynamically import to ensure environment variables are evaluated correctly at import time
-const { handleRequest, googleOidcClient, providerOAuthClient, auth0OidcClient, getNormalizedAuth0Domain } = await import('../src/server.js');
+const { handleRequest, providerOAuthClient, auth0OidcClient, getNormalizedAuth0Domain } = await import('../src/server.js');
+const { accountAuthClient } = await import('../src/account-auth.js');
 const { initDatabase, db, queryOne, queryAll } = await import('../src/db.js');
 const { config } = await import('../src/config.js');
 const { nangoClient } = await import('../src/nango-client.js');
@@ -61,6 +62,22 @@ function parseSetCookies(headers) {
     }
   }
   return cookies;
+}
+
+// Every auth integration test owns and restores its configuration, even on failure.
+function isolateAuthConfig(t, extraKeys = []) {
+  const keys = ['AUTH_GOOGLE_CLIENT_ID', 'AUTH_GOOGLE_CLIENT_SECRET',
+    'AUTH_FACEBOOK_CLIENT_ID', 'AUTH_FACEBOOK_CLIENT_SECRET', 'AUTH_FACEBOOK_API_VERSION',
+    'AUTH_TWITCH_CLIENT_ID', 'AUTH_TWITCH_CLIENT_SECRET',
+    'AUTH0_DOMAIN', 'AUTH0_CLIENT_ID', 'AUTH0_CLIENT_SECRET', 'AUTH0_REDIRECT_URI', ...extraKeys];
+  const previous = new Map(keys.map(key => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  for (const key of keys) delete process.env[key];
 }
 
 function createActiveDeviceToken(workspaceId, label) {
@@ -1189,306 +1206,160 @@ test('12b. Streaming dock keeps pairing safe and never exposes persistent OBS cr
   assert.doesNotMatch(dockHtml, /Restream-style/i);
 });
 
-test('13. Google OpenID Connect (OIDC) Authentication, Registration, and Host Binding Policies', async () => {
-  // Set mock Google environment configurations
-  process.env.GOOGLE_CLIENT_ID = 'google_mock_client_id';
-  process.env.GOOGLE_CLIENT_SECRET = 'google_mock_client_secret';
-  process.env.GOOGLE_REDIRECT_URI = `${baseUrl}/api/auth/google/callback`;
-
-  // 1. GET /api/auth/config should return Google active configuration
-  const configRes = await fetch(`${baseUrl}/api/auth/config`);
-  assert.strictEqual(configRes.status, 200);
-  const configBody = await configRes.json();
-  assert.strictEqual(configBody.google.enabled, true);
-  assert.strictEqual(configBody.google.client_id, 'google_mock_client_id');
-
-  // Generate dynamic RSA key pair for cryptographic token signing and verification
-  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
-    modulusLength: 2048,
-  });
-  const jwk = publicKey.export({ format: 'jwk' });
-
-  // Mock googleOidcClient network calls to execute entirely locally
-  googleOidcClient.fetchJwks = async () => ({
-    keys: [
-      {
-        kid: 'mock-kid-123',
-        kty: 'RSA',
-        n: jwk.n,
-        e: jwk.e
-      }
-    ]
-  });
-
-  let currentMockEmail = 'newgoogleuser@example.com';
-  let currentMockSub = 'google_sub_123';
-  let currentMockNonce = '';
-  let currentMockAlg = 'RS256';
-
-  googleOidcClient.exchangeCode = async (code, verifier) => {
-    const payload = {
-      iss: 'https://accounts.google.com',
-      aud: 'google_mock_client_id',
-      exp: Math.floor(Date.now() / 1000) + 3600,
-      sub: currentMockSub,
-      email: currentMockEmail,
-      email_verified: true,
-      nonce: currentMockNonce
-    };
-
-    const header = { alg: currentMockAlg, kid: 'mock-kid-123', typ: 'JWT' };
-    const headerB64 = Buffer.from(JSON.stringify(header)).toString('base64url');
-    const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
-
-    const signer = crypto.createSign('RSA-SHA256');
-    signer.update(`${headerB64}.${payloadB64}`);
-    const signature = signer.sign(privateKey, 'base64url');
-
-    return {
-      id_token: `${headerB64}.${payloadB64}.${signature}`
-    };
+test('13. Account provider route/config/state/browser binding and Host Binding Policies', async (t) => {
+  isolateAuthConfig(t, ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REDIRECT_URI',
+    'TWITCH_CLIENT_ID', 'TWITCH_CLIENT_SECRET', 'FACEBOOK_CLIENT_ID', 'FACEBOOK_CLIENT_SECRET',
+    'NANGO_BASE_URL', 'NANGO_SECRET_KEY', 'NODE_ENV', 'APP_BASE_URL', 'ENCRYPTION_SECRET', 'HOST']);
+  process.env.NODE_ENV = 'test';
+  process.env.APP_BASE_URL = baseUrl;
+  process.env.ENCRYPTION_SECRET = 'isolated-route-contract-secret';
+  const providers = ['google', 'facebook', 'twitch'];
+  const readConfig = async () => {
+    const response = await fetch(`${baseUrl}/api/auth/config`);
+    assert.strictEqual(response.status, 200);
+    assert.strictEqual(response.headers.get('cache-control'), 'no-store');
+    return response.json();
   };
-
-  // 2. Start OIDC Authentication Flow
-  const startRes = await fetch(`${baseUrl}/api/auth/google/start`, { redirect: 'manual' });
-  assert.strictEqual(startRes.status, 302, 'Should return redirect to Google');
-  const redirectUrlStr = startRes.headers.get('location');
-  assert.ok(redirectUrlStr.startsWith('https://accounts.google.com/o/oauth2/v2/auth'));
-
-  const redirectUrl = new URL(redirectUrlStr);
-  const stateVal = redirectUrl.searchParams.get('state');
-  const nonceVal = redirectUrl.searchParams.get('nonce');
-  assert.ok(stateVal);
-  assert.ok(nonceVal);
-
-  currentMockNonce = nonceVal;
-
-  // Verify DB recorded state correctly
-  const stateRecord = queryOne('SELECT * FROM google_auth_states WHERE state = ?', [stateVal]);
-  assert.ok(stateRecord);
-  assert.strictEqual(stateRecord.nonce, nonceVal);
-  assert.strictEqual(stateRecord.user_id, null, 'Unauthenticated start should have null user_id');
-
-  // 3. Callback - Successful Auto-provisioning of new user & workspace
-  const callbackRes = await fetch(`${baseUrl}/api/auth/google/callback?code=mock_code&state=${stateVal}`, { redirect: 'manual' });
-  assert.strictEqual(callbackRes.status, 302, 'Successful login should redirect to /app');
-  assert.strictEqual(callbackRes.headers.get('location'), '/app');
-
-  // Verify user and workspace tables
-  const userRow = queryOne('SELECT * FROM users WHERE email = ?', ['newgoogleuser@example.com']);
-  assert.ok(userRow);
-  const identityRow = queryOne('SELECT * FROM google_identities WHERE google_sub = ?', ['google_sub_123']);
-  assert.ok(identityRow);
-  assert.strictEqual(identityRow.user_id, userRow.id);
-
-  const workspaceRow = queryOne('SELECT w.* FROM workspaces w INNER JOIN memberships m ON w.id = m.workspace_id WHERE m.user_id = ?', [userRow.id]);
-  assert.ok(workspaceRow);
-  assert.match(workspaceRow.name, /newgoogleuser's Workspace/);
-
-  // 4. Callback - Prevent auto-linking existing email accounts
-  // First, create a standard email/password user who does not have google linked
-  const regRes = await registerVerified(baseUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      email: 'passworduser@example.com',
-      password: 'SecurePassword123',
-      workspaceName: 'Password Workspace'
-    })
+  // Retired Google, broadcast and Nango credentials cannot activate account auth.
+  for (const key of ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'TWITCH_CLIENT_ID',
+    'TWITCH_CLIENT_SECRET', 'FACEBOOK_CLIENT_ID', 'FACEBOOK_CLIENT_SECRET', 'NANGO_SECRET_KEY']) {
+    process.env[key] = 'synthetic-non-account-config';
+  }
+  process.env.GOOGLE_REDIRECT_URI = `${baseUrl}/api/auth/google/callback`;
+  process.env.NANGO_BASE_URL = 'https://nango.invalid';
+  let publicConfig = await readConfig();
+  for (const provider of providers) {
+    assert.strictEqual(publicConfig[provider].enabled, false);
+    const unavailable = await fetch(`${baseUrl}/api/auth/${provider}/start`, { redirect: 'manual' });
+    assert.strictEqual(unavailable.status, 503);
+    assert.strictEqual((await unavailable.json()).error, 'AUTH_PROVIDER_UNAVAILABLE');
+    const prefix = `AUTH_${provider.toUpperCase()}`;
+    process.env[`${prefix}_CLIENT_ID`] = `${provider}-account-test-client`;
+    process.env[`${prefix}_CLIENT_SECRET`] = `${provider}-synthetic-account-secret`;
+  }
+  process.env.AUTH_FACEBOOK_API_VERSION = 'v25.0';
+  publicConfig = await readConfig();
+  for (const provider of providers) {
+    assert.deepStrictEqual(publicConfig[provider], { enabled: true,
+      startUrl: `/api/auth/${provider}/start`, signupUrl: `/api/auth/${provider}/start?intent=signup` });
+    assert.ok(!JSON.stringify(publicConfig).includes(process.env[`AUTH_${provider.toUpperCase()}_CLIENT_SECRET`]));
+  }
+  // Fail immediately if this contract test accidentally reaches a provider network.
+  const nativeFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    assert.strictEqual(new URL(url).origin, baseUrl, 'Only the isolated local HTTP server is reachable');
+    return nativeFetch(url, options);
   });
-  assert.strictEqual(regRes.status, 201);
-
-  // Trigger Google Start to get a fresh state/nonce
-  const startRes2 = await fetch(`${baseUrl}/api/auth/google/start`, { redirect: 'manual' });
-  const stateVal2 = new URL(startRes2.headers.get('location')).searchParams.get('state');
-  const nonceVal2 = new URL(startRes2.headers.get('location')).searchParams.get('nonce');
-
-  // Mock callback payload with the existing email 'passworduser@example.com'
-  currentMockEmail = 'passworduser@example.com';
-  currentMockSub = 'google_sub_password_user';
-  currentMockNonce = nonceVal2;
-
-  const callbackRes2 = await fetch(`${baseUrl}/api/auth/google/callback?code=mock_code&state=${stateVal2}`, { redirect: 'manual' });
-  assert.strictEqual(callbackRes2.status, 302);
-  const errorRedirect = callbackRes2.headers.get('location');
-  assert.match(errorRedirect, /error=An(\+| )account(\+| )with(\+| )this(\+| )email(\+| )already(\+| )exists/);
-
-  // 5. Explicit, authenticated linking of Google Account
-  // Log in passworduser@example.com
-  const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: 'passworduser@example.com', password: 'SecurePassword123' })
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'route-contract-key', alg: 'RS256', use: 'sig' };
+  t.mock.method(accountAuthClient.google, 'fetchJwks', async () => ({ keys: [jwk] }));
+  let activeRow;
+  const exchanges = new Map(providers.map(provider => [provider, 0]));
+  const checkExchange = (provider, code, verifier, cfg, signal) => {
+    assert.strictEqual(code, 'synthetic-route-code');
+    assert.strictEqual(verifier, activeRow.verifier);
+    assert.strictEqual(cfg.clientId, `${provider}-account-test-client`);
+    assert.strictEqual(cfg.clientSecret, `${provider}-synthetic-account-secret`);
+    assert.strictEqual(cfg.redirectUri, `${baseUrl}/api/auth/${provider}/callback`);
+    assert.ok(signal instanceof AbortSignal);
+    assert.strictEqual(queryOne('SELECT * FROM account_auth_states WHERE state_hash = ?', [activeRow.state_hash]), undefined,
+      'Callback state is consumed before provider exchange');
+    exchanges.set(provider, exchanges.get(provider) + 1);
+  };
+  t.mock.method(accountAuthClient.google, 'exchangeCode', async (code, verifier, cfg, signal) => {
+    checkExchange('google', code, verifier, cfg, signal);
+    const now = Math.floor(Date.now() / 1000);
+    const parts = [Buffer.from(JSON.stringify({ alg: 'RS256', kid: jwk.kid })).toString('base64url'),
+      Buffer.from(JSON.stringify({ iss: 'https://accounts.google.com', aud: cfg.clientId, iat: now,
+        exp: now + 3600, nonce: activeRow.nonce, sub: 'route-google-sub', email: 'route-google@gmail.com', email_verified: true })).toString('base64url')];
+    return { id_token: `${parts.join('.')}.${crypto.sign('RSA-SHA256', Buffer.from(parts.join('.')), privateKey).toString('base64url')}` };
   });
-  assert.strictEqual(loginRes.status, 200);
-  const loginCookies = parseSetCookies(loginRes.headers);
-
-  // Trigger Google start with POST to link/start
-  const linkStartRes = await fetch(`${baseUrl}/api/auth/google/link/start`, {
-    method: 'POST',
-    headers: {
-      'Cookie': `session_id=${loginCookies.session_id}; _csrf=${loginCookies._csrf}`,
-      'X-CSRF-Token': loginCookies._csrf
+  for (const provider of ['facebook', 'twitch']) t.mock.method(accountAuthClient, provider, async (code, verifier, cfg, signal) => {
+    checkExchange(provider, code, verifier, cfg, signal);
+    return { subject: `route-${provider}-sub`, email: `route-${provider}@example.com`, emailVerified: false };
+  });
+  for (const provider of providers) {
+    let sessionCookies;
+    for (const [intent, known] of [['signin', false], ['signup', false], ['signin', true]]) {
+      const start = await fetch(`${baseUrl}/api/auth/${provider}/start${intent === 'signup' ? '?intent=signup' : ''}`, { redirect: 'manual' });
+      assert.strictEqual(start.status, 302);
+      assert.strictEqual(start.headers.get('cache-control'), 'no-store');
+      const authorization = new URL(start.headers.get('location'));
+      assert.strictEqual(authorization.origin, { google: 'https://accounts.google.com', facebook: 'https://www.facebook.com', twitch: 'https://id.twitch.tv' }[provider]);
+      assert.strictEqual(authorization.searchParams.get('redirect_uri'), `${baseUrl}/api/auth/${provider}/callback`);
+      assert.strictEqual(authorization.searchParams.get('scope'), { google: 'openid email profile', facebook: 'public_profile,email', twitch: 'user:read:email' }[provider]);
+      const state = authorization.searchParams.get('state');
+      assert.match(state, /^[a-f0-9]{64}$/);
+      const stateHash = crypto.createHash('sha256').update(state).digest('hex');
+      activeRow = queryOne('SELECT * FROM account_auth_states WHERE state_hash = ?', [stateHash]);
+      assert.ok(activeRow);
+      assert.strictEqual(activeRow.provider, provider);
+      assert.strictEqual(activeRow.intent, intent);
+      const authCookie = start.headers.getSetCookie()[0];
+      assert.match(authCookie, /HttpOnly; SameSite=Lax; Max-Age=600/);
+      assert.match(authCookie, new RegExp(`Path=/api/auth/${provider};`));
+      const browserCookie = authCookie.split(';')[0];
+      assert.strictEqual(activeRow.browser_hash, crypto.createHash('sha256').update(browserCookie.split('=')[1]).digest('hex'));
+      assert.ok(activeRow.expires_at > Date.now() && activeRow.expires_at <= Date.now() + 600_000);
+      if (provider === 'google' || provider === 'twitch') {
+        assert.strictEqual(authorization.searchParams.get('code_challenge_method'), 'S256');
+        assert.strictEqual(authorization.searchParams.get('code_challenge'), crypto.createHash('sha256').update(activeRow.verifier).digest('base64url'));
+      }
+      if (provider === 'google') assert.strictEqual(authorization.searchParams.get('nonce'), activeRow.nonce);
+      const callbackUrl = `${baseUrl}/api/auth/${provider}/callback?state=${state}&code=synthetic-route-code`;
+      const before = exchanges.get(provider);
+      const stolen = await fetch(callbackUrl, { redirect: 'manual' });
+      assert.strictEqual(stolen.status, 302);
+      assert.strictEqual(stolen.headers.get('location'), '/app?error=AUTH_CALLBACK_INVALID');
+      assert.strictEqual(exchanges.get(provider), before);
+      assert.ok(queryOne('SELECT * FROM account_auth_states WHERE state_hash = ?', [stateHash]));
+      const callback = await fetch(callbackUrl, { headers: { Cookie: browserCookie }, redirect: 'manual' });
+      assert.strictEqual(callback.status, 302);
+      assert.strictEqual(callback.headers.get('location'), intent === 'signin' && !known ? '/app?error=AUTH_SIGNUP_REQUIRED' : '/app');
+      assert.strictEqual(exchanges.get(provider), before + 1);
+      assert.strictEqual(queryOne('SELECT * FROM account_auth_states WHERE state_hash = ?', [stateHash]), undefined);
+      const replay = await fetch(callbackUrl, { headers: { Cookie: browserCookie }, redirect: 'manual' });
+      assert.strictEqual(replay.headers.get('location'), '/app?error=AUTH_CALLBACK_INVALID');
+      assert.strictEqual(exchanges.get(provider), before + 1);
+      if (intent === 'signin' && !known) assert.strictEqual(queryOne('SELECT * FROM account_identities WHERE provider = ? AND subject = ?', [provider, `route-${provider}-sub`]), undefined);
+      else {
+        sessionCookies = parseSetCookies(callback.headers);
+        assert.ok(sessionCookies.session_id && sessionCookies._csrf);
+        const identity = queryOne('SELECT * FROM account_identities WHERE provider = ? AND subject = ?', [provider, `route-${provider}-sub`]);
+        assert.ok(identity);
+        assert.strictEqual(queryOne('SELECT COUNT(*) AS count FROM account_identities WHERE provider = ? AND subject = ?', [provider, `route-${provider}-sub`]).count, 1);
+        const me = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: `session_id=${sessionCookies.session_id}` } });
+        assert.strictEqual(me.status, 200);
+        const user = (await me.json()).user;
+        assert.strictEqual(user.id, identity.user_id);
+        assert.strictEqual(user.emailVerificationRequired, provider !== 'google');
+      }
     }
-  });
-  assert.strictEqual(linkStartRes.status, 200);
-  const linkStartBody = await linkStartRes.json();
-  assert.ok(linkStartBody.url);
-
-  const stateVal3 = new URL(linkStartBody.url).searchParams.get('state');
-  const nonceVal3 = new URL(linkStartBody.url).searchParams.get('nonce');
-  
-  // Verify state row recorded current user_id for explicit link
-  const stateRecord3 = queryOne('SELECT * FROM google_auth_states WHERE state = ?', [stateVal3]);
-  const passwordUserRow = queryOne('SELECT id FROM users WHERE email = ?', ['passworduser@example.com']);
-  assert.strictEqual(stateRecord3.user_id, passwordUserRow.id);
-  
-  currentMockEmail = 'passworduser@example.com';
-  currentMockSub = 'google_sub_password_user';
-  currentMockNonce = nonceVal3;
-  
-  // Complete OIDC linking callback
-  const callbackRes3 = await fetch(`${baseUrl}/api/auth/google/callback?code=mock_code&state=${stateVal3}`, {
-    headers: { 'Cookie': `session_id=${loginCookies.session_id}` },
-    redirect: 'manual'
-  });
-  assert.strictEqual(callbackRes3.status, 302);
-  assert.match(callbackRes3.headers.get('location'), /success=Google(\+| )account(\+| )successfully(\+| )linked/);
-  
-  // Verify Google Identity successfully mapped
-  const verifiedLink = queryOne('SELECT * FROM google_identities WHERE user_id = ?', [passwordUserRow.id]);
-  assert.ok(verifiedLink);
-  assert.strictEqual(verifiedLink.google_sub, 'google_sub_password_user');
-  
-  // 6. POST /api/auth/google/unlink
-  const unlinkRes = await fetch(`${baseUrl}/api/auth/google/unlink`, {
-    method: 'POST',
-    headers: {
-      'Cookie': `session_id=${loginCookies.session_id}; _csrf=${loginCookies._csrf}`,
-      'X-CSRF-Token': loginCookies._csrf
-    }
-  });
-  assert.strictEqual(unlinkRes.status, 200);
-  const unlinkBody = await unlinkRes.json();
-  assert.strictEqual(unlinkBody.success, true);
-  
-  // Verify deleted from db
-  const deletedLink = queryOne('SELECT * FROM google_identities WHERE user_id = ?', [passwordUserRow.id]);
-  assert.ok(!deletedLink);
-  
-  // --- ADDITIONAL REGRESSION TESTS ---
-  
-  // Regression 1: GET /api/auth/google/start must never link/associate an active session
-  const startWithSessionRes = await fetch(`${baseUrl}/api/auth/google/start`, {
-    headers: { 'Cookie': `session_id=${loginCookies.session_id}` },
-    redirect: 'manual'
-  });
-  assert.strictEqual(startWithSessionRes.status, 302);
-  const startWithSessionState = new URL(startWithSessionRes.headers.get('location')).searchParams.get('state');
-  const startWithSessionStateRecord = queryOne('SELECT * FROM google_auth_states WHERE state = ?', [startWithSessionState]);
-  assert.strictEqual(startWithSessionStateRecord.user_id, null, 'GET start must never associate active session for linking');
-  
-  // Regression 2: missing secret config
-  const backupSecret = process.env.GOOGLE_CLIENT_SECRET;
-  delete process.env.GOOGLE_CLIENT_SECRET;
-  
-  const configRes2 = await fetch(`${baseUrl}/api/auth/config`);
-  const configBody2 = await configRes2.json();
-  assert.strictEqual(configBody2.google.enabled, false, 'Missing GOOGLE_CLIENT_SECRET must disable Google login');
-  
-  const startResWithMissingSecret = await fetch(`${baseUrl}/api/auth/google/start`);
-  assert.strictEqual(startResWithMissingSecret.status, 503, 'Missing secret should return 503');
-  
-  process.env.GOOGLE_CLIENT_SECRET = backupSecret; // restore
-  
-  // Regression 3: HTML/error leakage (Generic Error Message)
-  const callbackWithInvalidState = await fetch(`${baseUrl}/api/auth/google/callback?code=mock_code&state=nonexistent_state`);
-  assert.strictEqual(callbackWithInvalidState.status, 400);
-  const errorHtml = await callbackWithInvalidState.text();
-  assert.ok(!errorHtml.includes('nonexistent_state'), 'Error message must not leak input parameters');
-  
-  // Regression 4: alg rejection
-  // Generate a mock state & exchange code
-  const testStateRes = await fetch(`${baseUrl}/api/auth/google/start`, { redirect: 'manual' });
-  const testStateVal = new URL(testStateRes.headers.get('location')).searchParams.get('state');
-  const testNonceVal = new URL(testStateRes.headers.get('location')).searchParams.get('nonce');
-  
-  currentMockEmail = 'alg_test@example.com';
-  currentMockSub = 'google_sub_alg_test';
-  currentMockNonce = testNonceVal;
-  currentMockAlg = 'HS256';
-  
-  const callbackResHS256 = await fetch(`${baseUrl}/api/auth/google/callback?code=mock_code&state=${testStateVal}`);
-  assert.strictEqual(callbackResHS256.status, 400);
-  const hs256Text = await callbackResHS256.text();
-  assert.ok(hs256Text.includes('Invalid algorithm used in token signature'));
-  
-  currentMockAlg = 'RS256'; // restore
-  
-  // Regression 5: malformed identity claims
-  // Empty sub claim
-  const testStateResClaims = await fetch(`${baseUrl}/api/auth/google/start`, { redirect: 'manual' });
-  const testStateValClaims = new URL(testStateResClaims.headers.get('location')).searchParams.get('state');
-  const testNonceValClaims = new URL(testStateResClaims.headers.get('location')).searchParams.get('nonce');
-  
-  currentMockEmail = 'claims_test@example.com';
-  currentMockSub = ''; // empty sub
-  currentMockNonce = testNonceValClaims;
-  
-  const callbackResEmptySub = await fetch(`${baseUrl}/api/auth/google/callback?code=mock_code&state=${testStateValClaims}`);
-  assert.strictEqual(callbackResEmptySub.status, 400);
-  
-  currentMockSub = 'valid_sub'; // restore
-  
-  // Regression 6: unlink lockout for Google-only users
-  // Create a user via Google login (no password, has_password = 0)
-  const testStateResLockout = await fetch(`${baseUrl}/api/auth/google/start`, { redirect: 'manual' });
-  const testStateValLockout = new URL(testStateResLockout.headers.get('location')).searchParams.get('state');
-  const testNonceValLockout = new URL(testStateResLockout.headers.get('location')).searchParams.get('nonce');
-  
-  currentMockEmail = 'googleonlyuser@example.com';
-  currentMockSub = 'google_sub_lockout_test';
-  currentMockNonce = testNonceValLockout;
-  
-  const callbackResLockout = await fetch(`${baseUrl}/api/auth/google/callback?code=mock_code&state=${testStateValLockout}`, { redirect: 'manual' });
-  assert.strictEqual(callbackResLockout.status, 302);
-  const lockoutCookies = parseSetCookies(callbackResLockout.headers);
-  
-  // Attempt to unlink sole login method (must return 400 bad request)
-  const unlinkLockoutRes = await fetch(`${baseUrl}/api/auth/google/unlink`, {
-    method: 'POST',
-    headers: {
-      'Cookie': `session_id=${lockoutCookies.session_id}; _csrf=${lockoutCookies._csrf}`,
-      'X-CSRF-Token': lockoutCookies._csrf
-    }
-  });
-  assert.strictEqual(unlinkLockoutRes.status, 400);
-  const unlinkLockoutBody = await unlinkLockoutRes.json();
-  assert.strictEqual(unlinkLockoutBody.error, 'Cannot unlink your sole login method. Please set a password first.');
-
-  // 7. Host Binding and Deployment Rules Config Validation
-  // Outside production environment, HOST is always loopback '127.0.0.1'
+    const authenticatedStart = await fetch(`${baseUrl}/api/auth/${provider}/start`, {
+      headers: { Cookie: `session_id=${sessionCookies.session_id}` }, redirect: 'manual' });
+    assert.strictEqual(authenticatedStart.status, 409);
+    assert.strictEqual((await authenticatedStart.json()).error, 'AUTH_SIGNOUT_REQUIRED');
+    const secretName = `AUTH_${provider.toUpperCase()}_CLIENT_SECRET`;
+    delete process.env[secretName];
+    assert.strictEqual((await readConfig())[provider].enabled, false);
+    assert.strictEqual((await fetch(`${baseUrl}/api/auth/${provider}/start`, { redirect: 'manual' })).status, 503);
+  }
+  // Preserve the independent deployment host-binding assertions.
   process.env.NODE_ENV = 'development';
   process.env.APP_BASE_URL = 'https://hosted-emberstage.com';
   process.env.ENCRYPTION_SECRET = 'secure-non-default-master-secret-value-1234567890';
   assert.strictEqual(config.HOST, '127.0.0.1', 'Dev environment should strictly bind to loopback 127.0.0.1');
-
   process.env.NODE_ENV = 'production';
-  // With defaults, it should fallback to 127.0.0.1
   process.env.ENCRYPTION_SECRET = 'default-super-secret-emberstage-encryption-key-for-mvp-setup';
   assert.strictEqual(config.HOST, '127.0.0.1', 'Default encryption secret should force bind 127.0.0.1');
-
-  // Under genuine HTTPS production and real master secrets, it can open interfaces
   process.env.ENCRYPTION_SECRET = 'secure-non-default-master-secret-value-1234567890';
   assert.strictEqual(config.HOST, '0.0.0.0', 'Production with HTTPS and safe secrets allows binding non-loopback');
-
-  // Reset environmental configurations to default safe state
-  process.env.NODE_ENV = 'test';
-  process.env.APP_BASE_URL = 'http://127.0.0.1:3000';
-  process.env.ENCRYPTION_SECRET = 'test-secret-key-must-be-long-and-secure-32-bytes!';
 });
 
-test('13b. Auth0 OpenID Connect (OIDC) Authentication, Registration, and Refusal Policies', async () => {
+test('13b. Auth0 OpenID Connect (OIDC) Authentication, Registration, and Refusal Policies', async (t) => {
+  isolateAuthConfig(t);
+  const previousClient = { fetchJwks: auth0OidcClient.fetchJwks, exchangeCode: auth0OidcClient.exchangeCode };
+  t.after(() => Object.assign(auth0OidcClient, previousClient));
   // Set mock Auth0 environment configurations
   process.env.AUTH0_DOMAIN = 'auth0-test-domain.us.auth0.com';
   process.env.AUTH0_CLIENT_ID = 'auth0_mock_client_id';
@@ -1500,7 +1371,7 @@ test('13b. Auth0 OpenID Connect (OIDC) Authentication, Registration, and Refusal
   assert.strictEqual(configRes.status, 200);
   const configBody = await configRes.json();
   assert.strictEqual(configBody.auth0.enabled, true);
-  assert.strictEqual(configBody.google.enabled, true);
+  assert.strictEqual(configBody.google.enabled, false);
 
   // Generate dynamic RSA key pair for cryptographic token signing and verification
   const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {

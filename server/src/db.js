@@ -183,6 +183,27 @@ export function initDatabase() {
       FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS account_identities (
+      provider TEXT NOT NULL CHECK(provider IN ('google', 'facebook', 'twitch')),
+      issuer TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY(provider, issuer, subject)
+    );
+
+    CREATE TABLE IF NOT EXISTS account_auth_states (
+      state_hash TEXT PRIMARY KEY,
+      provider TEXT NOT NULL,
+      browser_hash TEXT NOT NULL,
+      verifier TEXT NOT NULL,
+      nonce TEXT NOT NULL,
+      intent TEXT NOT NULL CHECK(intent IN ('signin', 'signup')),
+      redirect_uri TEXT NOT NULL,
+      client_id TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS google_auth_states (
       state TEXT PRIMARY KEY,
       pkce_verifier TEXT NOT NULL,

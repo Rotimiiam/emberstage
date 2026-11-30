@@ -12,6 +12,7 @@ import { installCameraRoutes, cameraPath, cameraSecurity, guestCameraSecurity, g
 import { installDeviceSummary } from './device-summary.js';
 import { normalizeEmail, verificationAvailable } from './ses-mailer.js';
 import { authUser, reserveVerification, sendVerification, consumeVerification } from './email-verification.js';
+import { accountAuthClient, accountAuthConfig, installAccountAuth } from './account-auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
@@ -30,31 +31,7 @@ export async function runWithMutationGuard(workspaceId, res, action) {
   }
 }
 
-export let googleOidcClient = {
-  fetchJwks: async () => {
-    const response = await fetch('https://www.googleapis.com/oauth2/v3/certs');
-    return response.json();
-  },
-  exchangeCode: async (code, verifier) => {
-    const response = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        client_id: config.GOOGLE_CLIENT_ID || '',
-        client_secret: config.GOOGLE_CLIENT_SECRET || '',
-        code,
-        grant_type: 'authorization_code',
-        redirect_uri: config.GOOGLE_REDIRECT_URI || '',
-        code_verifier: verifier
-      })
-    });
-    const body = await response.json();
-    if (!response.ok) {
-      throw new Error(body.error_description || 'Google token exchange failed');
-    }
-    return body;
-  }
-};
+export const googleOidcClient = accountAuthClient.google;
 
 export function getNormalizedAuth0Domain() {
   const domain = config.AUTH0_DOMAIN;
@@ -412,6 +389,7 @@ function authAndAuthorize(req, res, route) {
 }
 
 // --- DEFINE ROUTES ---
+installAccountAuth({ addRoute, json, parseCookies });
 
 const cameraRooms = installCameraRoutes({ addRoute, authAndAuthorize, json, config,
   deviceActive: (id, workspaceId) => !!db.queryOne("SELECT id FROM devices WHERE id = ? AND workspace_id = ? AND status = 'active'", [id, workspaceId]) });
@@ -527,7 +505,7 @@ addRoute('POST', '/api/auth/login', async (req, res) => {
     // Preserve historical mixed-case addresses; ambiguous legacy collisions deny.
     const matches = db.queryAll('SELECT * FROM users WHERE email = ? COLLATE NOCASE LIMIT 2', [email]);
     const user = matches.length === 1 ? matches[0] : null;
-    if (!user || !cryptoUtils.verifyPassword(password, user.password_hash)) {
+    if (!user || user.has_password === 0 || !cryptoUtils.verifyPassword(password, user.password_hash)) {
       return json(res, { error: 'Invalid email or password' }, 401);
     }
 
@@ -605,10 +583,7 @@ addRoute('GET', '/api/auth/config', (req, res) => {
   const normDomain = getNormalizedAuth0Domain();
   return json(res, {
     emailVerification: { required: true, available: verificationAvailable() },
-    google: {
-      enabled: !!(config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET && config.GOOGLE_REDIRECT_URI),
-      client_id: config.GOOGLE_CLIENT_ID
-    },
+    ...accountAuthConfig(),
     auth0: {
       enabled: !!(normDomain && config.AUTH0_CLIENT_ID && config.AUTH0_CLIENT_SECRET && config.AUTH0_REDIRECT_URI)
     }
@@ -646,360 +621,9 @@ addRoute('POST', '/api/auth/verify-email', async (req, res) => {
   return json(res, { success: true });
 });
 
-addRoute('GET', '/api/auth/google/start', (req, res) => {
-  if (!config.GOOGLE_CLIENT_ID || !config.GOOGLE_CLIENT_SECRET || !config.GOOGLE_REDIRECT_URI) {
-    return json(res, { error: 'Google sign-in is not configured' }, 503);
-  }
-  
-  const loggedInUserId = null; // GET start is strictly sign-in only (no link)
-  
-  const state = cryptoUtils.generateRandomToken(32);
-  const nonce = cryptoUtils.generateRandomToken(32);
-  const pkceVerifier = cryptoUtils.generateRandomToken(32);
-  
-  // PKCE S256 Challenge
-  const hash = crypto.createHash('sha256').update(pkceVerifier).digest();
-  const pkceChallenge = hash.toString('base64url');
-  
-  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString(); // 10 min
-  
-  db.run('INSERT INTO google_auth_states (state, pkce_verifier, nonce, user_id, expires_at) VALUES (?, ?, ?, ?, ?)', [
-    state,
-    pkceVerifier,
-    nonce,
-    loggedInUserId,
-    expiresAt
-  ]);
-  
-  const googleAuthUrl = `https://accounts.google.com/o/oauth2/v2/auth?` + new URLSearchParams({
-    client_id: config.GOOGLE_CLIENT_ID,
-    redirect_uri: config.GOOGLE_REDIRECT_URI,
-    response_type: 'code',
-    scope: 'openid email',
-    state,
-    code_challenge: pkceChallenge,
-    code_challenge_method: 'S256',
-    nonce
-  }).toString();
-  
-  res.writeHead(302, { 'Location': googleAuthUrl });
-  res.end();
-}, null, false);
+addRoute('POST', '/api/auth/google/link/start', (req, res) => json(res, { error: 'AUTH_LINKING_UNAVAILABLE' }, 503), null, true, 'web');
 
-addRoute('POST', '/api/auth/google/link/start', (req, res) => {
-  const ctx = req.authContext;
-  if (ctx.type !== 'web') {
-    return json(res, { error: 'Web session required' }, 401);
-  }
-  if (!config.GOOGLE_CLIENT_ID || !config.GOOGLE_CLIENT_SECRET || !config.GOOGLE_REDIRECT_URI) {
-    return json(res, { error: 'Google sign-in is not configured' }, 503);
-  }
-
-  const state = cryptoUtils.generateRandomToken(32);
-  const nonce = cryptoUtils.generateRandomToken(32);
-  const pkceVerifier = cryptoUtils.generateRandomToken(32);
-
-  // PKCE S256 Challenge
-  const hash = crypto.createHash('sha256').update(pkceVerifier).digest();
-  const pkceChallenge = hash.toString('base64url');
-
-  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString(); // 10 min
-
-  db.run('INSERT INTO google_auth_states (state, pkce_verifier, nonce, user_id, expires_at) VALUES (?, ?, ?, ?, ?)', [
-    state,
-    pkceVerifier,
-    nonce,
-    ctx.user.id, // Explicit link state bound securely to current user
-    expiresAt
-  ]);
-
-  const googleAuthUrl = `https://accounts.google.com/o/oauth2/v2/auth?` + new URLSearchParams({
-    client_id: config.GOOGLE_CLIENT_ID,
-    redirect_uri: config.GOOGLE_REDIRECT_URI,
-    response_type: 'code',
-    scope: 'openid email',
-    state,
-    code_challenge: pkceChallenge,
-    code_challenge_method: 'S256',
-    nonce
-  }).toString();
-
-  return json(res, { url: googleAuthUrl });
-}, null, true, 'web');
-
-addRoute('GET', '/api/auth/google/callback', async (req, res) => {
-  const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const code = parsedUrl.searchParams.get('code');
-  const state = parsedUrl.searchParams.get('state');
-
-  if (!code || !state) {
-    return html(res, '<h1>Authentication Error</h1><p>Missing code or state parameters</p>', 400);
-  }
-
-  const stateRow = db.queryOne('SELECT * FROM google_auth_states WHERE state = ?', [state]);
-  if (!stateRow) {
-    return html(res, '<h1>Authentication Error</h1><p>Invalid or expired state</p>', 400);
-  }
-
-  // Delete state on single-use
-  db.run('DELETE FROM google_auth_states WHERE state = ?', [state]);
-
-  if (new Date(stateRow.expires_at) < new Date()) {
-    return html(res, '<h1>Authentication Error</h1><p>State has expired</p>', 400);
-  }
-
-  try {
-    const tokens = await googleOidcClient.exchangeCode(code, stateRow.pkce_verifier);
-    const idToken = tokens.id_token;
-    if (!idToken) {
-      return html(res, '<h1>Authentication Error</h1><p>Failed to retrieve ID Token</p>', 400);
-    }
-
-    const parts = idToken.split('.');
-    if (parts.length !== 3) {
-      return html(res, '<h1>Authentication Error</h1><p>Malformed ID Token</p>', 400);
-    }
-
-    const [headerB64, payloadB64, signatureB64] = parts;
-    const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
-    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-
-    if (header.alg !== 'RS256') {
-      console.error('OIDC verification failed: unsupported alg', { alg: header.alg });
-      return html(res, '<h1>Authentication Error</h1><p>Invalid algorithm used in token signature</p>', 400);
-    }
-
-    // Signature verification against JWKS
-    const jwks = await googleOidcClient.fetchJwks();
-    const jwk = jwks.keys.find(k => k.kid === header.kid);
-    if (!jwk) {
-      return html(res, '<h1>Authentication Error</h1><p>Public key not found for ID Token</p>', 400);
-    }
-
-    const publicKey = crypto.createPublicKey({
-      key: {
-        kty: 'RSA',
-        n: jwk.n,
-        e: jwk.e
-      },
-      format: 'jwk'
-    });
-
-    const verifierObj = crypto.createVerify('RSA-SHA256');
-    verifierObj.update(`${headerB64}.${payloadB64}`);
-    const isValid = verifierObj.verify(publicKey, Buffer.from(signatureB64, 'base64url'));
-    if (!isValid) {
-      return html(res, '<h1>Authentication Error</h1><p>ID Token signature verification failed</p>', 400);
-    }
-
-    // Assert OIDC claims
-    const nowSecs = Math.floor(Date.now() / 1000);
-    if (payload.iss !== 'https://accounts.google.com' && payload.iss !== 'accounts.google.com') {
-      return html(res, '<h1>Authentication Error</h1><p>Invalid ID Token issuer</p>', 400);
-    }
-    if (payload.aud !== config.GOOGLE_CLIENT_ID) {
-      return html(res, '<h1>Authentication Error</h1><p>Invalid ID Token audience</p>', 400);
-    }
-    if (payload.exp < nowSecs) {
-      return html(res, '<h1>Authentication Error</h1><p>ID Token has expired</p>', 400);
-    }
-    if (payload.nonce !== stateRow.nonce) {
-      return html(res, '<h1>Authentication Error</h1><p>ID Token nonce mismatch</p>', 400);
-    }
-    if (payload.email_verified !== true && payload.email_verified !== 'true') {
-      return html(res, '<h1>Authentication Error</h1><p>Email is not verified by Google</p>', 400);
-    }
-
-    const googleSub = payload.sub;
-    const googleEmail = payload.email;
-
-    if (typeof googleSub !== 'string' || !googleSub.trim()) {
-      console.error('OIDC verification failed: sub is not a nonempty string');
-      return html(res, '<h1>Authentication Error</h1><p>Invalid sub claim in ID Token</p>', 400);
-    }
-    if (typeof googleEmail !== 'string' || !googleEmail.trim()) {
-      console.error('OIDC verification failed: email is not a nonempty string');
-      return html(res, '<h1>Authentication Error</h1><p>Invalid email claim in ID Token</p>', 400);
-    }
-
-    // Check link vs sign-in
-    if (stateRow.user_id) {
-      // LINK OPERATION
-      const linkedToAnother = db.queryOne('SELECT * FROM google_identities WHERE google_sub = ?', [googleSub]);
-      if (linkedToAnother) {
-        if (linkedToAnother.user_id === stateRow.user_id) {
-          res.writeHead(302, { 'Location': '/app?success=Google account is already linked.' });
-          return res.end();
-        }
-        res.writeHead(302, { 'Location': '/app?error=Google account is already linked to another user.' });
-        return res.end();
-      }
-
-      const alreadyLinked = db.queryOne('SELECT * FROM google_identities WHERE user_id = ?', [stateRow.user_id]);
-      if (alreadyLinked) {
-        res.writeHead(302, { 'Location': '/app?error=This account is already linked to a different Google email.' });
-        return res.end();
-      }
-
-      db.run('INSERT INTO google_identities (google_sub, user_id, email, created_at) VALUES (?, ?, ?, ?)', [
-        googleSub,
-        stateRow.user_id,
-        googleEmail,
-        new Date().toISOString()
-      ]);
-
-      const workspaceId = (db.queryOne('SELECT workspace_id FROM memberships WHERE user_id = ?', [stateRow.user_id]) || {}).workspace_id;
-      db.logAudit({
-        workspaceId,
-        userId: stateRow.user_id,
-        action: 'auth.google.linked',
-        details: { email: googleEmail }
-      });
-
-      res.writeHead(302, { 'Location': '/app?success=Google account successfully linked.' });
-      return res.end();
-    }
-
-    // SIGN-IN OR AUTO-REGISTER
-    const existingIdentity = db.queryOne('SELECT * FROM google_identities WHERE google_sub = ?', [googleSub]);
-    if (existingIdentity) {
-      const user = db.queryOne('SELECT * FROM users WHERE id = ?', [existingIdentity.user_id]);
-      if (!user) {
-        return html(res, '<h1>Authentication Error</h1><p>Linked user profile not found</p>', 404);
-      }
-
-      const sessionId = cryptoUtils.generateRandomToken(32);
-      const csrfSecret = cryptoUtils.generateRandomToken(32);
-      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-
-      db.run('INSERT INTO web_sessions (id, user_id, csrf_secret, expires_at) VALUES (?, ?, ?, ?)', [
-        sessionId,
-        user.id,
-        csrfSecret,
-        expiresAt
-      ]);
-
-      const workspaceId = (db.queryOne('SELECT workspace_id FROM memberships WHERE user_id = ?', [user.id]) || {}).workspace_id;
-      db.logAudit({
-        workspaceId,
-        userId: user.id,
-        action: 'auth.login.google',
-        details: { email: googleEmail }
-      });
-
-      const secureFlag = config.IS_PROD ? '; Secure' : '';
-      res.writeHead(302, {
-        'Location': '/app',
-        'Set-Cookie': [
-          `session_id=${sessionId}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${secureFlag}`,
-          `_csrf=${csrfSecret}; Path=/; SameSite=Lax; Max-Age=86400${secureFlag}`
-        ]
-      });
-      return res.end();
-    }
-
-    // Unlinked sub. Verify that the email doesn't belong to any existing account
-    const existingUser = db.queryOne('SELECT * FROM users WHERE email = ?', [googleEmail]);
-    if (existingUser) {
-      res.writeHead(302, { 'Location': '/app?error=An account with this email already exists. Please log in with password first and link your Google account.' });
-      return res.end();
-    }
-
-    // Auto-create new user + workspace + link Google atomically
-    const userId = 'u_' + cryptoUtils.generateRandomToken(12);
-    const workspaceId = 'w_' + cryptoUtils.generateRandomToken(12);
-    const randomPassword = cryptoUtils.generateRandomToken(32);
-    const passwordHash = cryptoUtils.hashPassword(randomPassword);
-    const nowStr = new Date().toISOString();
-
-    const sessionId = cryptoUtils.generateRandomToken(32);
-    const csrfSecret = cryptoUtils.generateRandomToken(32);
-    const sessionExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-
-    db.transaction(() => {
-      db.run('INSERT INTO users (id, email, password_hash, has_password, created_at) VALUES (?, ?, ?, 0, ?)', [
-        userId,
-        googleEmail,
-        passwordHash,
-        nowStr
-      ]);
-
-      db.run('INSERT INTO google_identities (google_sub, user_id, email, created_at) VALUES (?, ?, ?, ?)', [
-        googleSub,
-        userId,
-        googleEmail,
-        nowStr
-      ]);
-
-      db.run(
-        "INSERT INTO workspaces (id, name, stripe_customer_id, stripe_subscription_id, stripe_status, max_devices, max_destinations, created_at) VALUES (?, ?, NULL, NULL, 'none', 1, 1, ?)",
-        [workspaceId, `${googleEmail.split('@')[0]}'s Workspace`, nowStr]
-      );
-
-      db.run("INSERT INTO memberships (workspace_id, user_id, role) VALUES (?, ?, 'owner')", [
-        workspaceId,
-        userId
-      ]);
-
-      db.run('INSERT INTO web_sessions (id, user_id, csrf_secret, expires_at) VALUES (?, ?, ?, ?)', [
-        sessionId,
-        userId,
-        csrfSecret,
-        sessionExpiresAt
-      ]);
-
-      db.logAudit({
-        workspaceId,
-        userId,
-        action: 'auth.register.google',
-        details: { email: googleEmail }
-      });
-    });
-
-    const secureFlag = config.IS_PROD ? '; Secure' : '';
-    res.writeHead(302, {
-      'Location': '/app',
-      'Set-Cookie': [
-        `session_id=${sessionId}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${secureFlag}`,
-        `_csrf=${csrfSecret}; Path=/; SameSite=Lax; Max-Age=86400${secureFlag}`
-      ]
-    });
-    return res.end();
-
-  } catch (err) {
-    console.error('Google callback error:', { marker: 'OIDC_CALLBACK_FAILURE' });
-    return html(res, `<h1>Authentication Error</h1><p>An unexpected authentication error occurred. Please try again later.</p>`, 500);
-  }
-}, null, false);
-
-addRoute('POST', '/api/auth/google/unlink', (req, res) => {
-  const ctx = req.authContext;
-  if (ctx.type !== 'web') {
-    return json(res, { error: 'Web session required' }, 401);
-  }
-  
-  const user = db.queryOne('SELECT has_password FROM users WHERE id = ?', [ctx.user.id]);
-  if (user && user.has_password === 0) {
-    return json(res, { error: 'Cannot unlink your sole login method. Please set a password first.' }, 400);
-  }
-  
-  const existing = db.queryOne('SELECT * FROM google_identities WHERE user_id = ?', [ctx.user.id]);
-  if (!existing) {
-    return json(res, { error: 'No Google identity linked to this account' }, 400);
-  }
-  
-  db.run('DELETE FROM google_identities WHERE user_id = ?', [ctx.user.id]);
-  
-  const workspaceId = (db.queryOne('SELECT workspace_id FROM memberships WHERE user_id = ?', [ctx.user.id]) || {}).workspace_id;
-  db.logAudit({
-    workspaceId,
-    userId: ctx.user.id,
-    action: 'auth.google.unlinked',
-    details: { email: existing.email }
-  });
-  
-  return json(res, { success: true });
-}, null, true, 'web');
+addRoute('POST', '/api/auth/google/unlink', (req, res) => json(res, { error: 'AUTH_LINKING_UNAVAILABLE' }, 503), null, true, 'web');
 
 // 4c. Auth: Auth0 OIDC Routes
 const auth0Error = (res, statusCode = 400) => {

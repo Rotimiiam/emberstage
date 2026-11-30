@@ -48,7 +48,16 @@ export const config = {
   get DATABASE_URL() { return process.env.DATABASE_URL || 'emberstage.db'; },
   get ENCRYPTION_SECRET() { return process.env.ENCRYPTION_SECRET || 'default-super-secret-emberstage-encryption-key-for-mvp-setup'; },
   
-  // Google OIDC Auth
+  // Account authentication: never reuse streaming/Nango credentials.
+  get AUTH_GOOGLE_CLIENT_ID() { return process.env.AUTH_GOOGLE_CLIENT_ID || null; },
+  get AUTH_GOOGLE_CLIENT_SECRET() { return process.env.AUTH_GOOGLE_CLIENT_SECRET || null; },
+  get AUTH_FACEBOOK_CLIENT_ID() { return process.env.AUTH_FACEBOOK_CLIENT_ID || null; },
+  get AUTH_FACEBOOK_CLIENT_SECRET() { return process.env.AUTH_FACEBOOK_CLIENT_SECRET || null; },
+  get AUTH_FACEBOOK_API_VERSION() { return process.env.AUTH_FACEBOOK_API_VERSION || 'v25.0'; },
+  get AUTH_TWITCH_CLIENT_ID() { return process.env.AUTH_TWITCH_CLIENT_ID || null; },
+  get AUTH_TWITCH_CLIENT_SECRET() { return process.env.AUTH_TWITCH_CLIENT_SECRET || null; },
+
+  // Legacy Google configuration (not used for account sign-in).
   get GOOGLE_CLIENT_ID() { return process.env.GOOGLE_CLIENT_ID || null; },
   get GOOGLE_CLIENT_SECRET() { return process.env.GOOGLE_CLIENT_SECRET || null; },
   get GOOGLE_REDIRECT_URI() { return process.env.GOOGLE_REDIRECT_URI || null; },
