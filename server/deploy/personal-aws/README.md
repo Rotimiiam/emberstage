@@ -1,5 +1,45 @@
 # Dedicated personal AWS account portal
 
+## Live Light/Dark portal and inline fonts (2026-11-30)
+
+The owner authorized deployment of the approved portal UI from `becf0a1`.
+Current release: `ae878bd89cf070bd3ee8a037667c18a779a8ea88e69101f3dea74ab02f4682fb`.
+Public portal: **https://account.emberstage.live/app**.
+Theme-control approval: Stitch `7c8bdd89a6114f03858fe5d829f5a309`.
+
+The guest built the bundle from live `f8620d63907cd71902cfb6ca6d4d3e27ef79be72bf37644c53e61f3af347957a`,
+replacing only `server/public/app.html`, `app.css` and `app.js`. All other 26
+manifest files and the pinned SES dependency tree stayed exact. No backend font
+route was needed: HTML carries the three exact WOFF2 binaries and OFL notices.
+The unchanged, previously reviewed controller
+`d34ef36cc17debb94740697f2b3cd5de714a72b5931c067c16761356ffb32293`
+passed five focused tests and executed once. All five deployment markers passed.
+An earlier packaging failure created no staging directory; read-only reconciliation
+proved the old live release remained active before the packaging correction.
+
+Independent guest checks verified the 29-file inventory, database identity/integrity,
+runtime secret, SES/nginx/systemd configuration, dependency tree and retained rollback
+base. Backup/certbot timers remain active/enabled; automatic restarts remain zero.
+Public asset hashes matched, confirmation remained required/available, billing stayed
+unconfigured and anonymous `/api/auth/me` returned 401. No production signup, login,
+provider/payment operation, camera change or cloud-file relay through the Mac occurred.
+
+The Work browser checked signed-out desktop 1280px and mobile 390px in both themes.
+Three registered fonts loaded with zero font requests. Mouse switching changed the
+actual palette and GL fragment; manual light survived reload under OS dark. Reduced
+motion retained one canvas with zero GL errors, and normal animation advanced its
+time uniform. Images: `emberstage-account-redesign/production-auth-{light,dark}-{desktop,mobile}.png`
+under the approved OpenCode temp root. Authenticated production-page rendering was
+not exercised; the same committed UI passed its earlier isolated local checks.
+
+Measured restart/hash-verification window: 1395ms; transaction: 3547ms. These are not
+per-request downtime guarantees. The old release, staging artifacts and root-owned mode0600
+`/var/backups/emberstage/static-release-ae878bd89cf070bd3ee8a037667c18a779a8ea88e69101f3dea74ab02f4682fb.json`
+remain for code-only rollback; never restore an older database. This controller's
+old binding is consumed. The current 29-entry manifest SHA256 is
+`c0b5da2bb031a8af7b4921ceb3f193eacf789798cce0efb88424bd1ce7dd52be`;
+future releases require fresh live bindings, not replay of this transaction.
+
 ## SES confirmation sender (2026-11-29)
 
 The owner requested email confirmation for account signups. Personal account
