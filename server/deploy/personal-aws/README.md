@@ -38,9 +38,11 @@ flow per provider verified exact clients, callbacks, scopes, Google S256 PKCE,
 secure browser cookies and state consumption; neither created an account or
 exchanged provider tokens. Authorization front doors responded. Twitch start
 returns 503; anonymous me returns 401. The service PID stayed stable with zero
-automatic restarts. The Work browser blocked the site with
-`ERR_BLOCKED_BY_CLIENT`, so headed live rendering and full OAuth login remain
-unverified; prior exact-source local UI checks are not a live browser claim.
+automatic restarts. Earlier standalone `/api/auth/config` browser navigation
+returned `ERR_BLOCKED_BY_CLIENT`. A later Work-browser `/app` check loaded the
+live Google/Facebook controls with Twitch disabled, and clicking Facebook opened
+Facebook login. The owner stopped the test before callback verification; full
+OAuth login remains unverified. This is not a pixel-parity claim.
 
 Root-only retained journal and code/env rollback artifacts:
 `/etc/emberstage/account-auth-transactions/ef70440e60612db5ccb7e6706789cb13b91938a31c66b1a241a5ddd020461658/`.

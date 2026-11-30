@@ -13,8 +13,10 @@ callback and scope binding, Google S256 PKCE, cookie security and one-use state
 consumption without creating an account or exchanging provider tokens.
 
 The transaction is finalized with old code/env retained; no database restore.
-SES and Nango configuration remain unchanged. Real-user OAuth completion is
-untested. Facebook remains app-role only while its app is unpublished/unreviewed.
+SES and Nango configuration remain unchanged. A later Work-browser check loaded
+the live sign-in controls and opened Facebook login; the owner stopped testing
+before callback verification. Real-user OAuth completion remains untested.
+Facebook remains app-role only while its app is unpublished/unreviewed.
 See `deploy/personal-aws/README.md` for source pins and deployment evidence.
 
 ## Provider apps
