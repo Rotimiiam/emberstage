@@ -47,9 +47,12 @@ test('Stitch themes: both palettes and the shader remain available', () => {
 
 function themeHarness({ saved = null, dark = false, storageBlocked = false } = {}) {
   const attributes = () => ({
-    attrs: {}, callbacks: {},
+    attrs: {}, callbacks: {}, listeners: {},
     setAttribute(name, value) { this.attrs[name] = value; },
-    addEventListener(name, callback) { this.callbacks[name] = callback; }
+    addEventListener(name, callback) {
+      (this.listeners[name] ||= []).push(callback);
+      this.callbacks[name] = (...args) => this.listeners[name].forEach((listener) => listener(...args));
+    }
   });
   const buttons = [attributes(), attributes()];
   const root = { dataset: {} };
@@ -65,13 +68,40 @@ function themeHarness({ saved = null, dark = false, storageBlocked = false } = {
     __emberstageBackdrop: { draw(time) { shaderDraws.push({ theme: root.dataset.theme, time }); } }
   };
   const document = { documentElement: root, querySelectorAll: () => buttons };
-  const context = vm.createContext({ window, document });
+  const context = vm.createContext({ window, document, state: {} });
   const controller = js.match(/^function initPortalTheme\([^]*?^\}/m)?.[0];
   assert.ok(controller, 'the portal must initialize its manual theme control');
   vm.runInContext(controller, context);
   context.initPortalTheme();
-  return { root, buttons, storage, media, shaderDraws };
+  return { root, buttons, storage, media, shaderDraws, init: () => context.initPortalTheme() };
 }
+
+test('theme switch: signing in and repeating initialization never binds duplicate toggle handlers', () => {
+  const h = themeHarness({ saved: 'light' });
+  h.init();
+  h.init();
+  for (const button of h.buttons) assert.equal(button.listeners.click.length, 1);
+  h.buttons[0].callbacks.click();
+  assert.equal(h.root.dataset.theme, 'dark');
+  assert.equal(h.storage.get('emberstage.portal.theme'), 'dark');
+  assert.equal(h.buttons[1].attrs['aria-label'], 'Switch to light mode');
+  h.init();
+  h.buttons[1].callbacks.click();
+  assert.equal(h.root.dataset.theme, 'light');
+  assert.equal(h.shaderDraws.at(-1).theme, 'light');
+});
+
+test('theme switch: repeated initialization preserves a manual choice when storage is blocked', () => {
+  const h = themeHarness({ storageBlocked: true });
+  h.buttons[0].callbacks.click();
+  assert.equal(h.root.dataset.theme, 'dark');
+  h.init();
+  h.media.matches = false;
+  h.media.change();
+  assert.equal(h.root.dataset.theme, 'dark');
+  h.buttons[1].callbacks.click();
+  assert.equal(h.root.dataset.theme, 'light');
+});
 
 test('theme switch: manual choice overrides the OS, updates both controls and shader, and survives reload', () => {
   const h = themeHarness({ saved: 'light', dark: true });

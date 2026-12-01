@@ -1,6 +1,8 @@
 // Emberstage Portal SPA
 
 function initPortalTheme() {
+  if (state.themeBound) return;
+  state.themeBound = true;
   const key = 'emberstage.portal.theme';
   const root = document.documentElement;
   const query = window.matchMedia('(prefers-color-scheme: dark)');
@@ -86,6 +88,7 @@ const state = {
   isRegisterMode: false,
   linkCodeTimerInterval: null,
   listenersBound: false,
+  themeBound: false,
   drafts: {
     customTarget: { name: '', stream_url: '', stream_key: '' },
     youtubeCreate: {
