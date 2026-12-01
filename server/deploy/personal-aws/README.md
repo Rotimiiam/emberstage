@@ -1,5 +1,34 @@
 # Dedicated personal AWS account portal
 
+## Live shared provider destination cards (2026-12-01)
+
+Owner-authorized release
+`d0e9ac449e292ef874d6714a0b14d4018536a2028514bdd96a3156e5ee365fb6`
+is committed live. UI source `155c989` implements approved Stitch screen
+`65d377cca87f429cad3690ca3eded13f`: the existing compact card is shared by all
+provider targets, with provider marks, truthful status, privacy details and
+unchanged selection gates. Only YouTube has Plan/Edit. No providers were enabled,
+reconnected or published.
+
+This changes only `server/public/app.js` over retained live base `6db531707…`;
+CSS, HTML, backend, dependencies, database, environment, SES and Nango remain
+unchanged. Rebound controller `4a621c9` changes only the live release/manifest pins
+and narrows the allowlist to JavaScript. Six controller tests passed. Controller
+SHA256 `ed682b66520eb8b3142d4283f1c8ea3edfc3d9197bfd874310d5c983222cc902`;
+new 36-entry manifest SHA256
+`91b167e8b389380197b739ddf7ea531137eafe1ff997d5e73f43da949ea35d4e`.
+
+Host-only staging and a separate read-only archive check proved exactly one
+changed file before execution. The controller returned all five success markers;
+post-release checks confirmed protected files, database inode/integrity, one user,
+20 devices, two device sessions, zero legacy web sessions, exact public JavaScript
+bytes and an active service with zero automatic restarts. Signed-in browser reload
+retained Speed Streams and Choose a broadcast, all three embedded fonts and no
+horizontal overflow. Other-provider light/dark desktop/816px/320px rendering was
+verified with synthetic local fixtures, not production connections. The 39 focused
+UI checks passed. Old code is retained for code-only rollback; never restore an
+older database or replay this consumed binding.
+
 ## Live YouTube destination card (2026-12-01)
 
 Owner-authorized frontend-only release
