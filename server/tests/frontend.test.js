@@ -491,6 +491,66 @@ function youtubeCardContext(destination = {}) {
   return { context, state, target, render, dom };
 }
 
+test('All provider targets share the compact card without unsupported planner actions', () => {
+  for (const provider of ['facebook', 'twitch', 'custom']) {
+    const { target, state, render } = youtubeCardContext({ delivery: null });
+    target.provider = provider;
+    state.setup.destinations[0].provider = provider;
+    const html = render();
+    assert.match(html, /channel-card youtube-channel-card/);
+    assert.match(html, /youtube-card-head/);
+    assert.match(html, /Auto go-live/);
+    assert.match(html, /Live status unavailable/);
+    assert.match(html, /Automatic go-live enabled for this destination\./);
+    assert.doesNotMatch(html, /Plan<|Edit<|data-view="broadcasts"|Choose a broadcast|Connected and ready|Unknown|OBS/);
+    assert.match(html, /data-action="toggle-provider-target" data-target-id="yt-1"/);
+    if (provider === 'facebook') assert.match(html, /#1877F2/);
+    if (provider === 'twitch') assert.match(html, /#9146FF/);
+    if (provider === 'custom') assert.match(html, /provider-badge/);
+  }
+});
+
+test('Non-YouTube card preserves setup, selection, reconnect and busy gates', () => {
+  const { context, target, state, render } = youtubeCardContext({ ready: false, status: 'setup-required', detail: 'Finish provider setup.' });
+  target.provider = 'twitch';
+  state.setup.destinations[0].provider = 'twitch';
+  assert.match(render(), /Setup required/);
+  assert.match(render(), /Finish provider setup\./);
+  assert.doesNotMatch(render(), /Choose a broadcast/);
+  target.selected = false;
+  assert.match(render(), /Automatic go-live off/);
+  assert.doesNotMatch(render(), /checked|Automatic go-live enabled/);
+  state.setup.destinations[0].connected = false;
+  assert.match(render(), /Connection needs attention/);
+  vm.runInContext('setBusy("toggle-target-yt-1", true)', context);
+  assert.match(render().match(/<input[^>]+>/)[0], /disabled/);
+});
+
+test('Facebook card retains provider privacy details without treating broadcast metadata as live', () => {
+  const { target, state, render } = youtubeCardContext({ detail: 'Privacy is Only Me.', broadcast: { title: 'Service <script>', lifeCycleStatus: 'live', privacyStatus: 'private' } });
+  target.provider = 'facebook';
+  target.name = 'Personal Profile';
+  state.setup.destinations[0].provider = 'facebook';
+  assert.match(render(), /Privacy is Only Me\./);
+  assert.match(render(), /Selected broadcast: Service &lt;script&gt; · Private · Live/);
+  assert.match(render(), /Live status unavailable/);
+  assert.doesNotMatch(render(), /<strong>Broadcast Live<|<script>|Plan<|Edit</);
+  state.setup.destinations[0].detail = '';
+  assert.match(render(), /Personal Profile broadcasts default to Only Me until Facebook privacy is changed there\./);
+});
+
+test('Generic provider names, IDs and details are escaped', () => {
+  const { target, state, render } = youtubeCardContext();
+  target.provider = '<custom>';
+  target.name = '<img src=x>';
+  target.id = 'custom" onclick="bad';
+  state.setup.destinations[0].id = target.id;
+  assert.match(render(), /&lt;img src=x&gt;/);
+  assert.match(render(), /&lt;Custom&gt;/);
+  assert.match(render(), /custom&quot; onclick=&quot;bad/);
+  assert.doesNotMatch(render(), /<img|<custom>/);
+});
+
 test('YouTube card: current connected destination requires a broadcast, not invented telemetry', () => {
   const styles = fs.readFileSync(path.join(path.dirname(appJsPath), 'app.css'), 'utf8');
   const cardStyles = styles.match(/\.destination-list \.channel-card\.youtube-channel-card \{([^}]*)\}/)[1];

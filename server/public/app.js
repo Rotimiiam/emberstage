@@ -1596,65 +1596,18 @@ function renderEncoderPanel() {
 }
 
 function renderProviderTargetRow(target) {
-  if (target.provider === 'youtube') return renderYoutubeDestinationCard(target);
-  const destination = findDestinationById(target.id);
-  const relay = destination?.delivery?.relayState || 'unknown';
-  const broadcast = destination?.broadcast;
-  const summary = destination?.detail || 'Connected and ready to be enabled.';
-  const isFacebookProfile = target.provider === 'facebook' && /personal profile/i.test(target.name || '');
-  const facebookPrivacyNote = isFacebookProfile && !/only me|private|friends|public/i.test(summary)
-    ? 'Personal Profile broadcasts default to Only Me until Facebook privacy is changed there.'
-    : '';
-  return `
-    <article class="destination-toggle-row channel-card ${target.selected ? 'destination-toggle-row-selected' : ''}">
-      <div class="destination-row-head">
-        <div class="destination-toggle-main">
-          <div class="provider-badge provider-badge-${escapeHtml(target.provider)}" aria-hidden="true">${escapeHtml(target.provider.slice(0, 1).toUpperCase())}</div>
-          <div class="destination-toggle-copy">
-            <div class="destination-title-row">
-              <strong>${escapeHtml(target.name)}</strong>
-            </div>
-            <div class="destination-row-copy">${escapeHtml(titleCase(target.provider))}${broadcast?.privacyStatus ? ` · ${escapeHtml(titleCase(broadcast.privacyStatus))}` : ''}</div>
-          </div>
-        </div>
-        <div class="destination-row-controls">
-          <label class="toggle-switch">
-            <input type="checkbox" data-action="toggle-provider-target" data-target-id="${escapeHtml(target.id)}" ${target.selected ? 'checked' : ''} ${isSetupLocked() || isBusy(`toggle-target-${target.id}`) ? 'disabled' : ''}>
-            <span class="toggle-switch-ui" aria-hidden="true"></span>
-            <span class="sr-only">Toggle ${escapeHtml(target.name)}</span>
-          </label>
-        </div>
-      </div>
-      <div class="channel-card-foot">
-        <span class="channel-state">${escapeHtml(target.selected ? titleCase(relay) : 'Disabled')}</span>
-        <div class="destination-row-actions">
-          ${target.provider === 'youtube' ? `<button class="btn btn-secondary btn-compact" type="button" data-action="open-view" data-view="broadcasts">${broadcast ? 'Edit' : 'Plan'}</button>` : ''}
-        </div>
-      </div>
-      <div class="channel-detail">
-        <div class="destination-row-extra">${escapeHtml(summary)}</div>
-        <div class="destination-row-extra destination-approval-copy">${target.selected ? 'Automatic go-live enabled for this destination.' : 'Disabled channels stay connected but out of the live path.'}</div>
-        ${facebookPrivacyNote ? `<div class="destination-row-extra">${escapeHtml(facebookPrivacyNote)}</div>` : ''}
-        <div class="delivery-pill-set delivery-pill-set-wrap delivery-pill-set-compact">
-          ${meterPill(`Relay ${titleCase(relay)}`, toneForRelay(relay))}
-          ${providerReceivingPill(destination)}
-          ${providerLivePill(destination)}
-        </div>
-        ${broadcast ? `<details class="portal-details portal-details-inline"><summary>Details</summary><div class="portal-details-body">Broadcast: <strong>${escapeHtml(broadcast.title || 'Untitled')}</strong> · ${escapeHtml(titleCase(broadcast.lifeCycleStatus || 'ready'))}</div></details>` : ''}
-      </div>
-    </article>
-  `;
+  return renderDestinationCard(target);
 }
 
-function youtubeDestinationStatus(target, destination) {
+function destinationCardStatus(target, destination) {
   if (destination?.connected === false) return { title: 'Connection needs attention', detail: 'Open Channels to reconnect.', attention: true };
   if (!target.selected) return { title: 'Automatic go-live off', detail: 'Automatic go-live is disabled for this destination.' };
   const delivery = destination?.delivery;
   const asserted = (value) => typeof value === 'string' && value.trim() && value.toLowerCase() !== 'unknown';
-  if (asserted(delivery?.broadcastStatus)) return { title: `Broadcast ${titleCase(delivery.broadcastStatus)}`, detail: 'Reported YouTube broadcast status.' };
+  if (asserted(delivery?.broadcastStatus)) return { title: `Broadcast ${titleCase(delivery.broadcastStatus)}`, detail: 'Reported destination broadcast status.' };
   if (asserted(delivery?.relayState)) return { title: `Relay ${titleCase(delivery.relayState)}`, detail: 'Reported destination relay status.' };
-  if (asserted(delivery?.streamStatus)) return { title: `Receiving ${titleCase(delivery.streamStatus)}`, detail: 'Reported YouTube receiving status.' };
-  if (!destination?.broadcast && (destination?.status === 'setup-required' || destination?.detail === 'YouTube broadcast selection or creation is required.')) {
+  if (asserted(delivery?.streamStatus)) return { title: `Receiving ${titleCase(delivery.streamStatus)}`, detail: 'Reported destination receiving status.' };
+  if (target.provider === 'youtube' && !destination?.broadcast && (destination?.status === 'setup-required' || destination?.detail === 'YouTube broadcast selection or creation is required.')) {
     return { title: 'Choose a broadcast', detail: 'Select or create a broadcast to finish setup.' };
   }
   if (destination?.status === 'setup-required') return { title: 'Setup required', detail: destination.detail || 'Finish destination setup in Channels.' };
@@ -1663,9 +1616,18 @@ function youtubeDestinationStatus(target, destination) {
   return { title: 'Live status unavailable', detail: 'No relay update has been reported.' };
 }
 
-function renderYoutubeDestinationCard(target) {
+function renderDestinationCard(target) {
   const destination = findDestinationById(target.id);
-  const status = youtubeDestinationStatus(target, destination);
+  const status = destinationCardStatus(target, destination);
+  const providerName = target.provider === 'youtube' ? 'YouTube' : titleCase(target.provider);
+  const marks = {
+    youtube: '<svg class="youtube-card-mark" viewBox="0 0 28 20" fill="none" aria-hidden="true"><rect width="28" height="20" rx="4.5" fill="#FF0000"/><polygon points="11,5.5 19,10 11,14.5" fill="#FFFFFF"/></svg>',
+    facebook: '<svg class="youtube-card-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#1877F2"/><path d="M14 24v-10h3l.5-4H14V8c0-1.2.4-2 2-2h2V2.5c-.7-.1-1.8-.2-3-.2-3 0-5 1.8-5 5.2V10H7v4h3v10Z" fill="#fff"/></svg>',
+    twitch: '<svg class="youtube-card-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 2 2 6v14h5v3l3-3h4l8-8V2H4Zm16 9-4 4h-4l-3 3v-3H6V4h14v7Z" fill="#9146FF"/><path d="M10 7v5m5-5v5" stroke="#9146FF" stroke-width="2"/></svg>'
+  };
+  const mark = Object.hasOwn(marks, target.provider) ? marks[target.provider] : `<span class="provider-badge" aria-hidden="true">${escapeHtml(target.provider.slice(0, 1).toUpperCase())}</span>`;
+  const facebookPrivacyNote = target.provider === 'facebook' && /personal profile/i.test(target.name || '') && !/only me|private|friends|public/i.test(destination?.detail || '')
+    ? 'Personal Profile broadcasts default to Only Me until Facebook privacy is changed there.' : '';
   const broadcast = destination?.broadcast;
   const broadcastDetails = broadcast ? [broadcast.title, broadcast.privacyStatus && titleCase(broadcast.privacyStatus), broadcast.lifeCycleStatus && titleCase(broadcast.lifeCycleStatus)].filter(Boolean).join(' · ') : '';
   const telemetry = [
@@ -1677,8 +1639,8 @@ function renderYoutubeDestinationCard(target) {
     <article class="destination-toggle-row channel-card youtube-channel-card ${target.selected ? 'destination-toggle-row-selected' : ''}">
       <div class="youtube-card-head">
         <div class="youtube-card-identity">
-          <svg class="youtube-card-mark" viewBox="0 0 28 20" fill="none" aria-hidden="true"><rect width="28" height="20" rx="4.5" fill="#FF0000"/><polygon points="11,5.5 19,10 11,14.5" fill="#FFFFFF"/></svg>
-          <div class="youtube-card-name"><strong>${escapeHtml(target.name)}</strong><span>YouTube</span></div>
+          ${mark}
+          <div class="youtube-card-name"><strong>${escapeHtml(target.name)}</strong><span>${escapeHtml(providerName)}</span></div>
         </div>
         <label class="youtube-card-toggle">
           <span>Auto go-live</span>
@@ -1693,9 +1655,11 @@ function renderYoutubeDestinationCard(target) {
         <p>${escapeHtml(status.detail)}</p>
         ${telemetry.length > 1 || (!target.selected || status.attention) && telemetry.length ? `<div class="youtube-card-telemetry">${telemetry.map(([label, value]) => `${label} ${escapeHtml(titleCase(value))}`).join(' · ')}</div>` : ''}
         ${broadcastDetails ? `<div class="youtube-card-broadcast">Selected broadcast: ${escapeHtml(broadcastDetails)}</div>` : ''}
+        ${facebookPrivacyNote ? `<div class="youtube-card-broadcast">${escapeHtml(facebookPrivacyNote)}</div>` : ''}
+        ${target.provider === 'facebook' && destination?.detail && destination.detail !== status.detail ? `<div class="youtube-card-broadcast">${escapeHtml(destination.detail)}</div>` : ''}
       </div>
       ${target.selected ? '<div class="youtube-card-permission">Automatic go-live enabled for this destination.</div>' : ''}
-      <div class="youtube-card-actions"><button class="btn btn-secondary btn-compact" type="button" data-action="open-view" data-view="broadcasts">${broadcast ? 'Edit' : 'Plan'}</button></div>
+      ${target.provider === 'youtube' ? `<div class="youtube-card-actions"><button class="btn btn-secondary btn-compact" type="button" data-action="open-view" data-view="broadcasts">${broadcast ? 'Edit' : 'Plan'}</button></div>` : ''}
     </article>
   `;
 }
