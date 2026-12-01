@@ -17,12 +17,12 @@ import time
 import urllib.error
 import urllib.request
 
-OLD = 'ae878bd89cf070bd3ee8a037667c18a779a8ea88e69101f3dea74ab02f4682fb'
-SOURCE_MANIFEST_SHA256 = 'c0b5da2bb031a8af7b4921ceb3f193eacf789798cce0efb88424bd1ce7dd52be'
-SOURCE_DEPENDENCY_TREE_SHA256 = 'aa140309070baa0789fb9cd71ab968656b32d0756a1632663cd0216340e1b82a'
+OLD = '27b5f1351c79dcce45fd3fdb8c1df8f1f6a390d074498b2ff0430645ea363061'
+SOURCE_MANIFEST_SHA256 = '1b6a75dcf337f8e4bd6fa8308e35de6770ec4db180cec0d37131f7b870167b56'
+SOURCE_DEPENDENCY_TREE_SHA256 = 'e7d00a9922926a0c9aac41a43c12dd333ea8ec02aaafb5ba75dbc73db1b8243f'
 INSTANCE = 'i-0c84a5d8668e47d8b'
 ORIGIN = 'https://account.emberstage.live'
-ALLOWED = {'server/public/app.js'}
+ALLOWED = {'server/public/app.js', 'server/public/app.css'}
 PROTECTED = ['/etc/emberstage/runtime.env', '/etc/nginx/nginx.conf',
              '/etc/nginx/emberstage-tls.conf', '/etc/systemd/system/emberstage.service',
              '/etc/systemd/system/emberstage.service.d/ses.conf',
@@ -58,7 +58,7 @@ def manifest(data):
         p = Path(n)
         assert not p.is_absolute() and '..' not in p.parts
         result[n] = h
-    assert len(result) == 29
+    assert len(result) == 36
     return result
 
 
@@ -120,7 +120,8 @@ def health(expected):
     command(['systemctl', 'is-active', 'emberstage'])
     status, body = fetch(ORIGIN + '/api/auth/config')
     auth = json.loads(body)
-    assert status == 200 and not auth['google']['enabled'] and not auth['auth0']['enabled']
+    assert status == 200 and auth['google']['enabled'] is True and auth['facebook']['enabled'] is True
+    assert auth['twitch']['enabled'] is False and auth['auth0']['enabled'] is False
     email_verification = auth.get('emailVerification')
     assert isinstance(email_verification, dict)
     assert email_verification.get('required') is True and email_verification.get('available') is True
@@ -192,10 +193,11 @@ try:
         p = safe(old_path / n); assert p.stat().st_uid == 0 and digest(p.read_bytes()) == h
     old_dependencies = dependency_inventory(old_path)
     assert dependency_digest(old_dependencies) == SOURCE_DEPENDENCY_TREE_SHA256
+    health(old_manifest)
     assert digest(bundle.read_bytes()) == new
     with tarfile.open(bundle) as archive:
         members = archive.getmembers()
-        assert len(members) == 30 and len({m.name for m in members}) == 30
+        assert len(members) == 37 and len({m.name for m in members}) == 37
         assert all(m.isfile() and m.size < 4 * 1024 * 1024 for m in members)
         new_manifest = manifest(archive.extractfile('SHA256SUMS').read())
         assert set(new_manifest) == set(old_manifest)
