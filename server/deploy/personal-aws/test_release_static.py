@@ -33,12 +33,12 @@ def load_functions():
 
 
 class StaticReleaseTests(unittest.TestCase):
-    def test_only_portal_javascript_and_styles_may_change(self):
+    def test_only_portal_javascript_may_change(self):
         assignments = {node.targets[0].id: ast.literal_eval(node.value)
                        for node in ast.parse(SOURCE.read_text()).body
                        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
                        and node.targets[0].id == 'ALLOWED'}
-        self.assertEqual(assignments['ALLOWED'], {'server/public/app.js', 'server/public/app.css'})
+        self.assertEqual(assignments['ALLOWED'], {'server/public/app.js'})
 
     def test_manifest_matches_fresh_live_release_inventory(self):
         functions = load_functions()
