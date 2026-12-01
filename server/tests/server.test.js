@@ -2447,3 +2447,209 @@ test('Facebook activation failure and concurrent stop retain exact cleanup bindi
     workerManager.startWorker = originals.start;
   }
 });
+
+test('Facebook draft metadata: validation, tenant isolation, active-session guard and setup exposure', async (t) => {
+  const wsId = 'ws_fb_meta_' + crypto.randomBytes(4).toString('hex');
+  const otherWs = 'ws_fb_meta_other_' + crypto.randomBytes(4).toString('hex');
+  const now = new Date().toISOString();
+  const future = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
+  for (const id of [wsId, otherWs]) {
+    db.run("INSERT INTO workspaces (id, name, paystack_status, paid_until, created_at) VALUES (?, ?, 'active', ?, ?)", [id, id, future, now]);
+    await addVerifiedWorkspaceOwner(id);
+  }
+  const registration = await registerVerified(baseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: `fbmeta_${crypto.randomBytes(4).toString('hex')}@example.test`, password: 'Password123!', workspaceName: 'meta owner' }) });
+  const userId = (await registration.json()).user.id;
+  const cookies = parseSetCookies(registration.headers);
+  db.run("INSERT INTO memberships (workspace_id, user_id, role) VALUES (?, ?, 'owner')", [wsId, userId]);
+  const webHeaders = { 'Cookie': `session_id=${cookies.session_id}; _csrf=${cookies._csrf}`, 'X-CSRF-Token': cookies._csrf, 'Content-Type': 'application/json' };
+  const otherCookiesRaw = await registerVerified(baseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: `fbmeta_other_${crypto.randomBytes(4).toString('hex')}@example.test`, password: 'Password123!', workspaceName: 'other' }) });
+  const otherUserId = (await otherCookiesRaw.json()).user.id;
+  const otherCookies = parseSetCookies(otherCookiesRaw.headers);
+  db.run("INSERT INTO memberships (workspace_id, user_id, role) VALUES (?, ?, 'owner')", [otherWs, otherUserId]);
+  const otherWebHeaders = { 'Cookie': `session_id=${otherCookies.session_id}; _csrf=${otherCookies._csrf}`, 'X-CSRF-Token': otherCookies._csrf, 'Content-Type': 'application/json' };
+
+  // provider connections and targets
+  const fbConn = 'pc_fb_meta_' + crypto.randomBytes(4).toString('hex');
+  const ytConn = 'pc_yt_meta_' + crypto.randomBytes(4).toString('hex');
+  db.run("INSERT INTO provider_connections (id, workspace_id, provider, status, updated_at) VALUES (?, ?, 'facebook', 'connected', ?)", [fbConn, wsId, now]);
+  db.run("INSERT INTO provider_connections (id, workspace_id, provider, status, updated_at) VALUES (?, ?, 'youtube', 'connected', ?)", [ytConn, wsId, now]);
+  const fbTarget = 'pt_fb_meta_' + crypto.randomBytes(4).toString('hex');
+  const ytTarget = 'pt_yt_meta_' + crypto.randomBytes(4).toString('hex');
+  db.run("INSERT INTO provider_targets (id, workspace_id, provider_connection_id, provider, external_id, name, selected, created_at) VALUES (?, ?, ?, 'facebook', 'page-999', 'FB Page', 1, ?)", [fbTarget, wsId, fbConn, now]);
+  db.run("INSERT INTO provider_targets (id, workspace_id, provider_connection_id, provider, external_id, name, selected, created_at) VALUES (?, ?, ?, 'youtube', 'chan-999', 'YT Chan', 1, ?)", [ytTarget, wsId, ytConn, now]);
+  // other workspace fb target for tenant mismatch test
+  const otherFbTarget = 'pt_fb_meta_other_' + crypto.randomBytes(4).toString('hex');
+  const otherConnId = 'pc_other_' + crypto.randomBytes(4).toString('hex');
+  db.run("INSERT INTO provider_connections (id, workspace_id, provider, status, updated_at) VALUES (?, ?, 'facebook', 'connected', ?)", [otherConnId, otherWs, now]);
+  db.run("INSERT INTO provider_targets (id, workspace_id, provider_connection_id, provider, external_id, name, selected, created_at) VALUES (?, ?, ?, 'facebook', 'page-other', 'Other Page', 1, ?)", [otherFbTarget, otherWs, otherConnId, now]);
+
+  // 400 for non-facebook
+  const nonFbRes = await fetch(`${baseUrl}/api/workspaces/${wsId}/providers/targets/${ytTarget}/metadata`, { method: 'POST', headers: webHeaders, body: JSON.stringify({ title: 'hello' }) });
+  assert.equal(nonFbRes.status, 400);
+
+  // 404 tenant mismatch (requesting other workspace target via wsId)
+  const mismatchRes = await fetch(`${baseUrl}/api/workspaces/${wsId}/providers/targets/${otherFbTarget}/metadata`, { method: 'POST', headers: webHeaders, body: JSON.stringify({ title: 'hi' }) });
+  assert.equal(mismatchRes.status, 404);
+
+  // title over 255 rejected
+  const tooLongTitle = 'a'.repeat(256);
+  const longRes = await fetch(`${baseUrl}/api/workspaces/${wsId}/providers/targets/${fbTarget}/metadata`, { method: 'POST', headers: webHeaders, body: JSON.stringify({ title: tooLongTitle }) });
+  assert.equal(longRes.status, 400);
+
+  // non-string rejected
+  const typeRes = await fetch(`${baseUrl}/api/workspaces/${wsId}/providers/targets/${fbTarget}/metadata`, { method: 'POST', headers: webHeaders, body: JSON.stringify({ title: 123 }) });
+  assert.equal(typeRes.status, 400);
+  const descTypeRes = await fetch(`${baseUrl}/api/workspaces/${wsId}/providers/targets/${fbTarget}/metadata`, { method: 'POST', headers: webHeaders, body: JSON.stringify({ description: 123 }) });
+  assert.equal(descTypeRes.status, 400);
+
+  // description over 5000 rejected
+  const tooLongDesc = 'b'.repeat(5001);
+  const longDescRes = await fetch(`${baseUrl}/api/workspaces/${wsId}/providers/targets/${fbTarget}/metadata`, { method: 'POST', headers: webHeaders, body: JSON.stringify({ description: tooLongDesc }) });
+  assert.equal(longDescRes.status, 400);
+
+  // successful write
+  const okRes = await fetch(`${baseUrl}/api/workspaces/${wsId}/providers/targets/${fbTarget}/metadata`, { method: 'POST', headers: webHeaders, body: JSON.stringify({ title: 'My Title', description: 'My Description' }) });
+  assert.equal(okRes.status, 200);
+  const row = queryOne('SELECT draft_title, draft_description FROM provider_targets WHERE id = ?', [fbTarget]);
+  assert.equal(row.draft_title, 'My Title');
+  assert.equal(row.draft_description, 'My Description');
+
+  // drafts visible in GET setup for facebook only
+  const setupRes = await fetch(`${baseUrl}/api/workspaces/${wsId}/streams/setup`, { headers: { 'Cookie': `session_id=${cookies.session_id}; _csrf=${cookies._csrf}` } });
+  assert.equal(setupRes.status, 200);
+  const setupBody = await setupRes.json();
+  const fbDest = setupBody.destinations.find(d => d.id === fbTarget);
+  assert.ok(fbDest);
+  assert.equal(fbDest.draftTitle, 'My Title');
+  assert.equal(fbDest.draftDescription, 'My Description');
+  const ytDest = setupBody.destinations.find(d => d.id === ytTarget);
+  assert.ok(ytDest);
+  assert.equal(ytDest.draftTitle, undefined);
+  assert.equal(ytDest.draftDescription, undefined);
+
+  // 409 during active session
+  // Deselect youtube target to unblock facebook-only publish
+  db.run('UPDATE provider_targets SET selected = 0 WHERE id = ?', [ytTarget]);
+  const device = createActiveDeviceToken(wsId, 'fb_meta_active');
+  const key = crypto.randomBytes(24).toString('base64url');
+  db.run('UPDATE devices SET ingest_key_hash = ? WHERE id = ?', [crypto.createHash('sha256').update(key).digest('hex'), device.deviceId]);
+  // Mock nango to avoid real calls during activation
+  const origResolve = nangoClient.resolveDestination;
+  const origConfigured = nangoClient.isConfigured;
+  nangoClient.isConfigured = () => true;
+  nangoClient.resolveDestination = async (workspaceId, provider) => {
+    if (provider === 'facebook') return { streamUrl: 'rtmps://live-api-s.facebook.com:443/rtmp/', streamKey: 'key', liveVideoId: 'live-1', connectionId: 'conn-1' };
+    throw new Error('unexpected');
+  };
+  const publishRes = await publishIngestKey(key);
+  assert.equal(publishRes.status, 200);
+  const session = await waitForValue(() => queryOne("SELECT id FROM stream_sessions WHERE device_id = ? AND status IN ('reserved','streaming')", [device.deviceId]));
+  assert.ok(session);
+  const conflictRes = await fetch(`${baseUrl}/api/workspaces/${wsId}/providers/targets/${fbTarget}/metadata`, { method: 'POST', headers: webHeaders, body: JSON.stringify({ title: 'new' }) });
+  assert.equal(conflictRes.status, 409);
+  // cleanup
+  await fetch(`${baseUrl}/api/streams/publish_done`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ name: key }).toString() });
+  await waitForValue(() => queryOne("SELECT id FROM stream_sessions WHERE id = ? AND status = 'stopped'", [session.id]));
+  nangoClient.resolveDestination = origResolve;
+  nangoClient.isConfigured = origConfigured;
+});
+
+test('Custom RTMP PUT: validation, re-encrypt only when provided, never returns key', async (t) => {
+  const wsId = 'ws_crt_put_' + crypto.randomBytes(4).toString('hex');
+  const now = new Date().toISOString();
+  const future = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
+  db.run("INSERT INTO workspaces (id, name, paystack_status, paid_until, created_at) VALUES (?, ?, 'active', ?, ?)", [wsId, wsId, future, now]);
+  await addVerifiedWorkspaceOwner(wsId);
+  const reg = await registerVerified(baseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: `crtput_${crypto.randomBytes(4).toString('hex')}@example.test`, password: 'Password123!', workspaceName: 'crt owner' }) });
+  const cookies = parseSetCookies(reg.headers);
+  const userId = (await reg.json()).user.id;
+  db.run("INSERT INTO memberships (workspace_id, user_id, role) VALUES (?, ?, 'owner')", [wsId, userId]);
+  const webHeaders = { 'Cookie': `session_id=${cookies.session_id}; _csrf=${cookies._csrf}`, 'X-CSRF-Token': cookies._csrf, 'Content-Type': 'application/json' };
+
+  const enc = cryptoUtils.encrypt('orig_secret', config.ENCRYPTION_SECRET);
+  const crtId = 'crt_put_' + crypto.randomBytes(4).toString('hex');
+  db.run("INSERT INTO custom_rtmp_targets (id, workspace_id, name, stream_url, encrypted_stream_key, selected, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)", [crtId, wsId, 'Orig Name', 'rtmp://example.com/live', enc, now]);
+  const originalRow = queryOne('SELECT encrypted_stream_key FROM custom_rtmp_targets WHERE id = ?', [crtId]);
+
+  // successful name-only update should not change encrypted key
+  const nameOnlyRes = await fetch(`${baseUrl}/api/workspaces/${wsId}/streams/custom-targets/${crtId}`, { method: 'PUT', headers: webHeaders, body: JSON.stringify({ name: 'New Name' }) });
+  assert.equal(nameOnlyRes.status, 200);
+  const afterNameOnly = queryOne('SELECT name, encrypted_stream_key, stream_url FROM custom_rtmp_targets WHERE id = ?', [crtId]);
+  assert.equal(afterNameOnly.name, 'New Name');
+  assert.equal(afterNameOnly.encrypted_stream_key, originalRow.encrypted_stream_key);
+  const nameOnlyBody = await nameOnlyRes.json();
+  assert.equal(nameOnlyBody.success, true);
+  assert.equal(nameOnlyBody.encrypted_stream_key, undefined);
+  assert.equal(nameOnlyBody.stream_key, undefined);
+
+  // updating stream_key should re-encrypt
+  const keyRes = await fetch(`${baseUrl}/api/workspaces/${wsId}/streams/custom-targets/${crtId}`, { method: 'PUT', headers: webHeaders, body: JSON.stringify({ stream_key: 'new_secret_123' }) });
+  assert.equal(keyRes.status, 200);
+  const afterKey = queryOne('SELECT encrypted_stream_key FROM custom_rtmp_targets WHERE id = ?', [crtId]);
+  assert.notEqual(afterKey.encrypted_stream_key, originalRow.encrypted_stream_key);
+  assert.equal(cryptoUtils.decrypt(afterKey.encrypted_stream_key, config.ENCRYPTION_SECRET), 'new_secret_123');
+  const keyBody = await keyRes.json();
+  assert.equal(keyBody.encrypted_stream_key, undefined);
+  assert.equal(keyBody.stream_key, undefined);
+
+  // validation: invalid URL protocol
+  const badProto = await fetch(`${baseUrl}/api/workspaces/${wsId}/streams/custom-targets/${crtId}`, { method: 'PUT', headers: webHeaders, body: JSON.stringify({ stream_url: 'https://example.com/live' }) });
+  assert.equal(badProto.status, 400);
+
+  // validation: URL with credentials
+  const badCred = await fetch(`${baseUrl}/api/workspaces/${wsId}/streams/custom-targets/${crtId}`, { method: 'PUT', headers: webHeaders, body: JSON.stringify({ stream_url: 'rtmp://user:pass@example.com/live' }) });
+  assert.equal(badCred.status, 400);
+
+  // validation: URL with query
+  const badQuery = await fetch(`${baseUrl}/api/workspaces/${wsId}/streams/custom-targets/${crtId}`, { method: 'PUT', headers: webHeaders, body: JSON.stringify({ stream_url: 'rtmp://example.com/live?token=abc' }) });
+  assert.equal(badQuery.status, 400);
+
+  // validation: URL with fragment
+  const badFrag = await fetch(`${baseUrl}/api/workspaces/${wsId}/streams/custom-targets/${crtId}`, { method: 'PUT', headers: webHeaders, body: JSON.stringify({ stream_url: 'rtmp://example.com/live#frag' }) });
+  assert.equal(badFrag.status, 400);
+
+  // successful stream_url update
+  const urlOk = await fetch(`${baseUrl}/api/workspaces/${wsId}/streams/custom-targets/${crtId}`, { method: 'PUT', headers: webHeaders, body: JSON.stringify({ stream_url: 'rtmps://new.example/live' }) });
+  assert.equal(urlOk.status, 200);
+  assert.equal(queryOne('SELECT stream_url FROM custom_rtmp_targets WHERE id = ?', [crtId]).stream_url, 'rtmps://new.example/live');
+
+  // GET should never return encrypted key
+  const getRes = await fetch(`${baseUrl}/api/workspaces/${wsId}/streams/custom-targets`, { headers: { 'Cookie': `session_id=${cookies.session_id}; _csrf=${cookies._csrf}` } });
+  assert.equal(getRes.status, 200);
+  const getBody = await getRes.json();
+  const crt = getBody.targets.find(t => t.id === crtId);
+  assert.ok(crt);
+  assert.equal(crt.encrypted_stream_key, undefined);
+  assert.equal(crt.stream_key, undefined);
+  assert.ok(!JSON.stringify(getBody).includes('new_secret_123'));
+
+  // 409 when in active session
+  const device = createActiveDeviceToken(wsId, 'crt_put_active');
+  const ingestKey = crypto.randomBytes(24).toString('base64url');
+  db.run('UPDATE devices SET ingest_key_hash = ? WHERE id = ?', [crypto.createHash('sha256').update(ingestKey).digest('hex'), device.deviceId]);
+  const pub = await publishIngestKey(ingestKey);
+  assert.equal(pub.status, 200);
+  const sess = await waitForValue(() => queryOne("SELECT id FROM stream_sessions WHERE device_id = ? AND status IN ('reserved','streaming')", [device.deviceId]));
+  assert.ok(sess);
+  const conflict = await fetch(`${baseUrl}/api/workspaces/${wsId}/streams/custom-targets/${crtId}`, { method: 'PUT', headers: webHeaders, body: JSON.stringify({ name: 'conflict' }) });
+  assert.equal(conflict.status, 409);
+  await fetch(`${baseUrl}/api/streams/publish_done`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ name: ingestKey }).toString() });
+  await waitForValue(() => queryOne("SELECT id FROM stream_sessions WHERE id = ? AND status = 'stopped'", [sess.id]));
+
+  // 404 tenant mismatch
+  const otherWs = 'ws_crt_put_other_' + crypto.randomBytes(4).toString('hex');
+  db.run("INSERT INTO workspaces (id, name, paystack_status, paid_until, created_at) VALUES (?, ?, 'active', ?, ?)", [otherWs, otherWs, future, now]);
+  await addVerifiedWorkspaceOwner(otherWs);
+  const otherReg = await registerVerified(baseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: `crtother_${crypto.randomBytes(4).toString('hex')}@example.test`, password: 'Password123!', workspaceName: 'other' }) });
+  const otherCookies = parseSetCookies(otherReg.headers);
+  const otherUserId = (await otherReg.json()).user.id;
+  db.run("INSERT INTO memberships (workspace_id, user_id, role) VALUES (?, ?, 'owner')", [otherWs, otherUserId]);
+  const otherHeaders = { 'Cookie': `session_id=${otherCookies.session_id}; _csrf=${otherCookies._csrf}`, 'X-CSRF-Token': otherCookies._csrf, 'Content-Type': 'application/json' };
+  const crossRes = await fetch(`${baseUrl}/api/workspaces/${otherWs}/streams/custom-targets/${crtId}`, { method: 'PUT', headers: otherHeaders, body: JSON.stringify({ name: 'hax' }) });
+  assert.equal(crossRes.status, 404);
+
+  // 402 entitlement check
+  db.run("UPDATE workspaces SET paystack_status = 'none', paid_until = NULL WHERE id = ?", [wsId]);
+  const paywall = await fetch(`${baseUrl}/api/workspaces/${wsId}/streams/custom-targets/${crtId}`, { method: 'PUT', headers: webHeaders, body: JSON.stringify({ name: 'should402' }) });
+  assert.equal(paywall.status, 402);
+});

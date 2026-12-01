@@ -1710,6 +1710,56 @@ addRoute('POST', '/api/workspaces/:workspaceId/providers/targets/:targetId/selec
   return json(res, { success: true });
 }, ['owner', 'operator'], true, 'web');
 
+addRoute('POST', '/api/workspaces/:workspaceId/providers/targets/:targetId/metadata', async (req, res) => {
+  return runWithMutationGuard(req.workspaceId, res, async () => {
+    const targetId = req.params.targetId;
+    const target = db.queryOne('SELECT * FROM provider_targets WHERE id = ? AND workspace_id = ?', [targetId, req.workspaceId]);
+    if (!target) {
+      return json(res, { error: 'Target not found or tenant mismatch' }, 404);
+    }
+    if (target.provider !== 'facebook') {
+      return json(res, { error: 'Metadata is only supported for Facebook destinations' }, 400);
+    }
+    const activeDest = db.queryOne(`
+      SELECT ssd.id FROM stream_session_destinations ssd
+      INNER JOIN stream_sessions ss ON ssd.stream_session_id = ss.id
+      WHERE ssd.target_id = ? AND ss.status IN ('reserved', 'streaming')
+    `, [targetId]);
+    if (activeDest) {
+      return json(res, { error: 'Conflict: Destination is currently in an active or reserved streaming session.' }, 409);
+    }
+    let body;
+    try {
+      body = await readJson(req);
+    } catch (err) {
+      return json(res, { error: 'Invalid JSON body' }, 400);
+    }
+    const { title, description } = body;
+    if (title !== undefined && typeof title !== 'string') {
+      return json(res, { error: 'title must be a string' }, 400);
+    }
+    if (description !== undefined && typeof description !== 'string') {
+      return json(res, { error: 'description must be a string' }, 400);
+    }
+    if (typeof title === 'string' && title.length > 255) {
+      return json(res, { error: 'title exceeds 255 characters' }, 400);
+    }
+    if (typeof description === 'string' && description.length > 5000) {
+      return json(res, { error: 'description exceeds 5000 characters' }, 400);
+    }
+    const draftTitle = typeof title === 'string' ? title : null;
+    const draftDescription = typeof description === 'string' ? description : null;
+    db.run('UPDATE provider_targets SET draft_title = ?, draft_description = ? WHERE id = ?', [draftTitle, draftDescription, targetId]);
+    db.logAudit({
+      workspaceId: req.workspaceId,
+      userId: req.authContext.type === 'web' ? req.authContext.user.id : null,
+      action: 'provider.target.metadata.updated',
+      details: { targetId, provider: target.provider }
+    });
+    return json(res, { success: true });
+  });
+}, ['owner', 'operator'], true, 'web');
+
 addRoute('POST', '/api/workspaces/:workspaceId/providers/targets/:targetId/deselect', (req, res) => {
   const targetId = req.params.targetId;
   const target = db.queryOne('SELECT * FROM provider_targets WHERE id = ? AND workspace_id = ?', [targetId, req.workspaceId]);
@@ -2294,7 +2344,7 @@ addRoute('GET', '/api/workspaces/:workspaceId/streams/setup', async (req, res) =
     [workspaceId]
   );
   const providerTargets = db.queryAll(
-    'SELECT id, provider, name, selected, selected_broadcast_id, broadcast_snapshot, created_at FROM provider_targets WHERE workspace_id = ? ORDER BY created_at ASC',
+    'SELECT id, provider, name, selected, selected_broadcast_id, broadcast_snapshot, draft_title, draft_description, created_at FROM provider_targets WHERE workspace_id = ? ORDER BY created_at ASC',
     [workspaceId]
   );
 
@@ -2499,7 +2549,7 @@ addRoute('GET', '/api/workspaces/:workspaceId/streams/setup', async (req, res) =
       detail,
       broadcast,
       delivery,
-      ...(target.provider === 'facebook' ? { cleanupPending, goLiveWarning: 'Starting OBS streaming creates a public Page live broadcast. Each new session creates a new broadcast.' } : {})
+      ...(target.provider === 'facebook' ? { draftTitle: target.draft_title || null, draftDescription: target.draft_description || null, cleanupPending, goLiveWarning: 'Starting OBS streaming creates a public Page live broadcast. Each new session creates a new broadcast.' } : {})
     });
   }
 
@@ -2893,6 +2943,82 @@ addRoute('POST', '/api/workspaces/:workspaceId/streams/custom-targets', async (r
   }
 }, ['owner', 'operator'], true, 'web');
 
+addRoute('PUT', '/api/workspaces/:workspaceId/streams/custom-targets/:targetId', async (req, res) => {
+  return runWithMutationGuard(req.workspaceId, res, async () => {
+    const entitlement = getStrictWorkspaceEntitlement(req.workspaceId);
+    if (!entitlement.canStream) {
+      return json(res, { error: 'Payment Required: An active subscription is required to manage destinations.' }, 402);
+    }
+    const targetId = req.params.targetId;
+    const target = db.queryOne('SELECT * FROM custom_rtmp_targets WHERE id = ? AND workspace_id = ?', [targetId, req.workspaceId]);
+    if (!target) {
+      return json(res, { error: 'Custom target not found or tenant mismatch' }, 404);
+    }
+    const activeDest = db.queryOne(`
+      SELECT ssd.id FROM stream_session_destinations ssd
+      INNER JOIN stream_sessions ss ON ssd.stream_session_id = ss.id
+      WHERE ssd.target_id = ? AND ss.status IN ('reserved', 'streaming')
+    `, [targetId]);
+    if (activeDest) {
+      return json(res, { error: 'Conflict: Destination is currently in an active or reserved streaming session.' }, 409);
+    }
+    let body;
+    try {
+      body = await readJson(req);
+    } catch (err) {
+      return json(res, { error: 'Invalid JSON body' }, 400);
+    }
+    const { name, stream_url, stream_key } = body;
+    if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
+      return json(res, { error: 'Invalid name' }, 400);
+    }
+    if (stream_url !== undefined) {
+      let parsedStreamUrl;
+      try {
+        parsedStreamUrl = new URL(stream_url);
+      } catch {
+        return json(res, { error: 'Invalid RTMP destination URL' }, 400);
+      }
+      if (!['rtmp:', 'rtmps:'].includes(parsedStreamUrl.protocol) || parsedStreamUrl.username || parsedStreamUrl.password) {
+        return json(res, { error: 'Destination URL must use RTMP or RTMPS and must not contain credentials' }, 400);
+      }
+      if (parsedStreamUrl.search || parsedStreamUrl.hash) {
+        return json(res, { error: 'Destination URL must be an RTMP application base URL without a query string or fragment' }, 400);
+      }
+    }
+    if (stream_key !== undefined && (typeof stream_key !== 'string' || !stream_key.trim())) {
+      return json(res, { error: 'Invalid stream_key' }, 400);
+    }
+    if (name === undefined && stream_url === undefined && stream_key === undefined) {
+      return json(res, { error: 'No fields to update' }, 400);
+    }
+    const updates = [];
+    const params = [];
+    if (name !== undefined) {
+      updates.push('name = ?');
+      params.push(name);
+    }
+    if (stream_url !== undefined) {
+      updates.push('stream_url = ?');
+      params.push(stream_url);
+    }
+    if (stream_key !== undefined) {
+      const encryptedKey = cryptoUtils.encrypt(stream_key, config.ENCRYPTION_SECRET);
+      updates.push('encrypted_stream_key = ?');
+      params.push(encryptedKey);
+    }
+    params.push(targetId);
+    db.run(`UPDATE custom_rtmp_targets SET ${updates.join(', ')} WHERE id = ?`, params);
+    db.logAudit({
+      workspaceId: req.workspaceId,
+      userId: req.authContext.type === 'web' ? req.authContext.user.id : null,
+      action: 'custom_target.updated',
+      details: { targetId }
+    });
+    return json(res, { success: true });
+  });
+}, ['owner', 'operator'], true, 'web');
+
 addRoute('DELETE', '/api/workspaces/:workspaceId/streams/custom-targets/:targetId', (req, res) => {
   const targetId = req.params.targetId;
   const target = db.queryOne('SELECT * FROM custom_rtmp_targets WHERE id = ? AND workspace_id = ?', [targetId, req.workspaceId]);
@@ -3007,7 +3133,8 @@ async function activatePublishedStream(session, streamKey) {
           throw new Error('The admitted YouTube broadcast snapshot is missing');
         }
         if (target.provider === 'facebook' && destination.broadcast_snapshot) throw new Error('Facebook activation already has a broadcast snapshot');
-        const resolved = await nangoClient.resolveDestination(session.workspace_id, target.provider, target.external_id, broadcastId);
+        const fbMetadata = target.provider === 'facebook' ? { title: target.draft_title || '', description: target.draft_description || '' } : {};
+        const resolved = await nangoClient.resolveDestination(session.workspace_id, target.provider, target.external_id, broadcastId, fbMetadata);
         if (target.provider === 'facebook') {
           createdLiveVideoId = resolved.liveVideoId;
           createdConnectionId = resolved.connectionId;

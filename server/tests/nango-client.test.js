@@ -862,3 +862,52 @@ test('Facebook personal profiles: profile-only discovery when pages_show_list is
   // Pages-only scopes are declined, but profile-only works perfectly!
   assert.deepEqual(targets, [{ id: 'profile:987654321', name: 'Profile Only User (Personal Profile)' }]);
 });
+
+test('Facebook create live video includes title/description only when non-empty', async () => {
+  const captured = [];
+  const connection = { connection_id: 'fb-conn-meta', provider_config_key: 'facebook', tags: { end_user_id: 'ws-meta', organization_id: 'ws-meta' } };
+  const credentials = { access_token: 'user-token-meta' };
+  const makeClient = (capture) => new NangoClient(async (url, options = {}) => {
+    if (url.includes('/connections?')) return new Response(JSON.stringify({ connections: [connection] }));
+    if (url.includes('/connections/fb-conn-meta?')) return new Response(JSON.stringify({ credentials }));
+    if (url.includes('/me/accounts?')) return new Response(JSON.stringify({ data: [{ id: 'page-meta', tasks: ['CREATE_CONTENT'] }] }));
+    if (url.endsWith('/page-meta?fields=id,access_token')) return new Response(JSON.stringify({ id: 'page-meta', access_token: 'page-token-meta' }));
+    if (url.includes('/live_videos')) {
+      capture.body = JSON.parse(options.body);
+      return new Response(JSON.stringify({ id: 'live-meta', secure_stream_url: 'rtmps://live-api-s.facebook.com:443/rtmp/key123?s=1' }));
+    }
+    throw new Error('Unexpected ' + url);
+  }, { baseUrl: 'https://nango.test', secretKey: 'SECRET' });
+
+  // non-empty title/description should be included
+  let cap1 = {};
+  let client1 = makeClient(cap1);
+  await client1.createFacebookLiveVideo('ws-meta', 'page-meta', { title: 'Hello', description: 'World' });
+  assert.equal(cap1.body.title, 'Hello');
+  assert.equal(cap1.body.description, 'World');
+  assert.equal(cap1.body.status, 'LIVE_NOW');
+
+  // empty strings, whitespace, and missing should be omitted
+  for (const meta of [{}, { title: '' }, { description: '' }, { title: '   ', description: '   ' }, { title: '', description: '  ' }]) {
+    let cap = {};
+    let c = makeClient(cap);
+    await c.createFacebookLiveVideo('ws-meta', 'page-meta', meta);
+    assert.equal(cap.body.title, undefined);
+    assert.equal(cap.body.description, undefined);
+  }
+
+  // via resolveDestination threading
+  let cap2 = {};
+  let client2 = makeClient(cap2);
+  const resolved = await client2.resolveDestination('ws-meta', 'facebook', 'page-meta', null, { title: 'Via Resolve', description: 'Desc' });
+  assert.equal(cap2.body.title, 'Via Resolve');
+  assert.equal(cap2.body.description, 'Desc');
+  assert.equal(resolved.liveVideoId, 'live-meta');
+
+  // resolveDestination with empty metadata omits fields
+  let cap3 = {};
+  let client3 = makeClient(cap3);
+  await client3.resolveDestination('ws-meta', 'facebook', 'page-meta', null, { title: '', description: '' });
+  assert.equal(cap3.body.title, undefined);
+  assert.equal(cap3.body.description, undefined);
+});

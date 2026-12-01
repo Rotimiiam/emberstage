@@ -295,7 +295,7 @@ export class NangoClient {
     }
   }
 
-  async createFacebookLiveVideo(workspaceId, pageId) {
+  async createFacebookLiveVideo(workspaceId, pageId, metadata = {}) {
     const { pageToken, connectionId } = await this.getFacebookPageCredentials(workspaceId, pageId);
     if (!pageToken) {
       throw new Error('Failed to resolve Page access token');
@@ -308,6 +308,12 @@ export class NangoClient {
     const requestBody = { status: 'LIVE_NOW' };
     if (isProfile) {
       requestBody.privacy = { value: 'SELF' };
+    }
+    if (typeof metadata.title === 'string' && metadata.title.trim().length > 0) {
+      requestBody.title = metadata.title;
+    }
+    if (typeof metadata.description === 'string' && metadata.description.trim().length > 0) {
+      requestBody.description = metadata.description;
     }
 
     const response = await this.fetchResponse(`https://graph.facebook.com/${version}/${numericId}/live_videos`, {
@@ -529,9 +535,9 @@ export class NangoClient {
     return [];
   }
 
-  async resolveDestination(workspaceId, provider, externalId, broadcastId = null) {
+  async resolveDestination(workspaceId, provider, externalId, broadcastId = null, metadata = {}) {
     if (provider === 'facebook') {
-      const liveVideo = await this.createFacebookLiveVideo(workspaceId, externalId);
+      const liveVideo = await this.createFacebookLiveVideo(workspaceId, externalId, metadata);
       return {
         streamUrl: liveVideo.streamUrl,
         streamKey: liveVideo.streamKey,

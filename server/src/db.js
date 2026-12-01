@@ -335,6 +335,12 @@ export function initDatabase() {
     db.exec(`ALTER TABLE provider_targets ADD COLUMN broadcast_snapshot TEXT;`);
   } catch (e) {}
   try {
+    db.exec(`ALTER TABLE provider_targets ADD COLUMN draft_title TEXT;`);
+  } catch (e) {}
+  try {
+    db.exec(`ALTER TABLE provider_targets ADD COLUMN draft_description TEXT;`);
+  } catch (e) {}
+  try {
     db.exec(`ALTER TABLE stream_session_destinations ADD COLUMN broadcast_snapshot TEXT;`);
   } catch (e) {}
   try {
