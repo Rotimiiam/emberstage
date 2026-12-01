@@ -14,6 +14,7 @@ import { verificationAvailable } from './ses-mailer.js';
 import { authUser, reserveVerification, sendVerification, consumeVerification } from './email-verification.js';
 import { accountAuthConfig, installAccountAuth, createAccountAuthRuntime, clearAccountCookies } from './account-auth.js';
 import { runWithAppWriteContext, appWriteWasBlocked } from './auth-write-fence.js';
+import * as Sentry from '@sentry/node';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
@@ -3765,11 +3766,22 @@ export async function handleRequest(req, res) {
           'Referrer-Policy': 'no-referrer',
           'X-Frame-Options': 'DENY',
           'X-Content-Type-Options': 'nosniff',
-          'Content-Security-Policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval';"
+          'Content-Security-Policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval'; connect-src 'self' https://o4512528699752448.ingest.de.sentry.io; worker-src 'self' blob:;"
         });
         return res.end(content);
       } catch (err) {
         return json(res, { error: 'Static Portal File Not Found' }, 404);
+      }
+    } else if (pathname === '/app/sentry-browser.js') {
+      try {
+        const content = fs.readFileSync(path.join(PUBLIC_DIR, 'sentry-browser.js'));
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'X-Content-Type-Options': 'nosniff'
+        });
+        return res.end(content);
+      } catch {
+        return json(res, { error: 'Sentry Browser SDK Not Built' }, 404);
       }
     } else if (pathname === '/app/app.js') {
       try {
@@ -3878,6 +3890,7 @@ export async function handleRequest(req, res) {
       if (res.authRoute) return json(res, { error: 'AUTH_REQUEST_FAILED' }, 500);
       if (cameraPath(pathname)) return cameraError(res, err, json);
       if (res.publishRoute) return json(res, { error: 'PUBLISH_REQUEST_FAILED' }, 500);
+      Sentry.captureException(err);
       console.error(`Route execution failed: ${pathname}`, err);
       return json(res, { error: 'Internal Server Error' }, 500);
     }

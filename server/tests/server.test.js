@@ -1224,6 +1224,14 @@ test('12. Same-Origin Account Portal and Static Routes', async () => {
   assert.match(appHtmlRes.headers.get('content-type') || '', /text\/html/);
   const appHtmlBody = await appHtmlRes.text();
   assert.match(appHtmlBody, /<title>Emberstage Portal<\/title>/);
+  assert.ok(appHtmlBody.indexOf('/app/sentry-browser.js') < appHtmlBody.indexOf('/app/app.js'));
+  assert.match(appHtmlRes.headers.get('content-security-policy') || '', /connect-src 'self' https:\/\/o4512528699752448\.ingest\.de\.sentry\.io/);
+  assert.match(appHtmlRes.headers.get('content-security-policy') || '', /worker-src 'self' blob:/);
+
+  const sentryJsRes = await fetch(`${baseUrl}/app/sentry-browser.js`);
+  assert.strictEqual(sentryJsRes.status, 200, '/app/sentry-browser.js should return 200');
+  assert.match(sentryJsRes.headers.get('content-type') || '', /javascript/);
+  assert.match(await sentryJsRes.text(), /Sentry/);
 
   // Test /app/app.js retrieval
   const appJsRes = await fetch(`${baseUrl}/app/app.js`);

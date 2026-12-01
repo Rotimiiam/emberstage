@@ -1,8 +1,13 @@
-import http from 'node:http';
-import { config } from './config.js';
-import { initDatabase } from './db.js';
-import { handleRequest, drainStreamOperations } from './server.js';
-import { workerManager } from './worker-manager.js';
+await import('./sentry-instrument.js');
+
+const [{ default: http }, { config }, { initDatabase }, { handleRequest, drainStreamOperations }, { workerManager }, Sentry] = await Promise.all([
+  import('node:http'),
+  import('./config.js'),
+  import('./db.js'),
+  import('./server.js'),
+  import('./worker-manager.js'),
+  import('@sentry/node')
+]);
 
 // Initialize SQLite tables & schema (Migrations at startup)
 try {
@@ -11,6 +16,8 @@ try {
   console.log('[Emberstage DB] Database schema initialized successfully.');
 } catch (err) {
   console.error('[Emberstage DB Error] Database initialization failed:', err);
+  Sentry.captureException(err);
+  await Sentry.flush(2000);
   process.exit(1);
 }
 
