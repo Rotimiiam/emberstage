@@ -8,6 +8,13 @@ if (process.env.SENTRY_BROWSER_DSN) {
     environment: production ? 'production' : 'development',
     release: 'emberstage-portal@1.0.0',
     sendDefaultPii: false,
+    dataCollection: {
+      userInfo: false,
+      cookies: false,
+      httpHeaders: { request: false, response: false },
+      httpBodies: [],
+      urlQueryParams: false
+    },
     tracesSampleRate: production ? 0.1 : 1.0,
     tracePropagationTargets: [location.origin],
     integrations: [
