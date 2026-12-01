@@ -1,9 +1,29 @@
 # Account provider authentication
 
-Google and Facebook are live as of 30 November 2026; Twitch remains disabled.
+The live portal uses Better Auth 1.7.29. Google/Facebook are enabled; Twitch is disabled.
 No Nango connection or streaming authorization can authenticate an account.
 
-## Live activation — 30 November 2026
+## Live Better Auth activation (2026-12-01)
+
+Finalized release `27b5f1351c79dcce45fd3fdb8c1df8f1f6a390d074498b2ff0430645ea363061`
+is a 13-file auth overlay over `331b7d81…`, not a full repository deployment.
+The owner signed in with the original password and reached the original
+workspace. Existing user/password/verification data, 20 devices and both device
+sessions remain. Nine legacy web sessions were permanently deleted; signed
+framework sessions retain the 24-hour lifetime. Only a distinct on-host
+`AUTH_SECRET` was added to the environment. SES/Nango/provider credentials,
+UI/fonts/shader and service configuration were preserved.
+
+The actual isolated guest migration, login, POST confirmation, atomic signup,
+rollback containment and all 12 Node24.22.3 transport tests passed before
+activation. The live mailer then sent to SES's success simulator without a new
+account. Google/Facebook start/cancel checks passed with existing clients and
+new callbacks, but real provider token-exchange completion remains untested.
+Facebook remains app-role-only. Deployment pins and retained rollback evidence
+are in `deploy/personal-aws/README.md`; never restore an older database or replay
+the consumed controller or credential staging.
+
+## Previous custom-auth activation (2026-11-30)
 
 Release `331b7d81702d272e03b94e458076ab67b4495992daceb06100a2a8529a905713`
 overlays seven account-auth backend/UI files onto the retained live base. It
@@ -19,13 +39,12 @@ before callback verification. Real-user OAuth completion remains untested.
 Facebook remains app-role only while its app is unpublished/unreviewed.
 See `deploy/personal-aws/README.md` for source pins and deployment evidence.
 
-## Isolated Better Auth implementation — not deployed
+## Better Auth runtime contract
 
-Branch `feat/better-auth-migration` implements pinned Better Auth 1.7.29. The live
-release above still uses custom auth; the later sections describe that release,
-not the framework's transport or storage defaults.
+Branch `feat/better-auth-migration` supplies the pinned Better Auth 1.7.29 runtime
+now deployed through the exact overlay above.
 Importer/schema commit: `b289f3a`. Runtime integration: `96b5073`. Both are pushed
-on the isolated branch, not deployed.
+on that branch; bounded transport/state hardening is `47e56ef`.
 
 The framework owns password hashing, OAuth state/PKCE, identity association and
 signed, database-revocable 24-hour sessions. Application code retains workspace
@@ -56,10 +75,11 @@ routes are exposed; default token, reset and GET-confirmation routes are closed.
   blocked to prevent old-code rollback reviving that identity. No linking UI was
   added.
 - Google uses maintained generic OIDC signature/issuer/audience/nonce validation
-   plus strict claim checks, not the native decoded-token callback. Facebook rejects
-   ID-token login and retains maintained app/subject validation. Twitch uses the
-   maintained generic S256 flow and validated client/subject/scope. OAuth tokens
-   are omitted on account creation and update and prohibited by SQL constraints.
+  plus strict claim checks, not the native decoded-token callback. Facebook uses
+  bounded opaque-token requests with app/subject validation and rejects ID-token
+  login. Twitch uses the maintained generic S256 flow and validated
+  client/subject/scope. OAuth tokens are omitted on account creation and update
+  and prohibited by SQL constraints.
 - Provider transport uses documented generic OAuth token hooks, maintained token
   builders/parsers and `jose.customFetch`. A private Undici 7.30.2 dispatcher bounds
   the whole operation to 15 seconds, headers to 16 KiB, and wire/decoded responses
@@ -76,15 +96,15 @@ routes are exposed; default token, reset and GET-confirmation routes are closed.
 
 The added transport/state regressions passed 43 targeted checks on Node 24.22.1.
 Google and Facebook's new callbacks were saved and verified by fresh console
-readbacks, preserving their old callbacks and existing credentials. Production
-rollout is authorized, but no framework activation has occurred yet.
+readbacks, preserving their old callbacks and existing credentials. The authorized
+production rollout and isolated guest proof are now complete.
 
 Local Node 24.22.1 checks passed: 73 auth/import/router/business checks, 49
 existing camera checks and the new pending-owner camera denial. The final
 three affected logout/pending/camera cases passed after cookie-alias cleanup.
 These are scoped synthetic checks, not a full-suite or real-provider result.
 
-Before any live cutover:
+Requirements for any future auth cutover:
 
 1. Rehearse the exact guest-built release and data migration with code-only,
    data-preserving rollback. Do not restore an older database. Explicit web
@@ -104,21 +124,23 @@ Before any live cutover:
    payload; repeat the guest proof on the pinned Node 24.22.3 production runtime.
    Local transport checks do not replace the isolated guest rehearsal.
 6. Retain the separate cutover authorization and web re-login boundary. The owner
-   authorized rollout on 30 November 2026; activation still requires its safety
-   gates. Local implementation alone does not authorize deployment.
+   authorized the completed rollout on 30 November 2026. Future activation still
+   requires fresh safety gates; local implementation alone does not authorize it.
 
 ## Provider apps
 
 The [framework assessment](AUTH_FRAMEWORK_ASSESSMENT.md) explains the choice and
-incompatible defaults. Better Auth is installed on the isolated implementation
-branch, not activated on the live server. The contract below describes live
-custom authentication.
+incompatible defaults. The live implementation uses supported integration hooks
+to enforce the application contract rather than adopting those defaults.
 
 With `APP_BASE_URL=https://account.emberstage.live`, register these exact URLs:
 
-- Google: `https://account.emberstage.live/api/auth/google/callback`
-- Facebook: `https://account.emberstage.live/api/auth/facebook/callback`
-- Twitch: `https://account.emberstage.live/api/auth/twitch/callback`
+- Google: `https://account.emberstage.live/api/auth/callback/google`
+- Facebook: `https://account.emberstage.live/api/auth/callback/facebook`
+- Twitch: `https://account.emberstage.live/api/auth/callback/twitch` (not activated)
+
+Google/Facebook retain their older `/api/auth/PROVIDER/callback` entries for the
+retained custom-code rollback base; existing credentials were not replaced.
 
 Set `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET`,
 `AUTH_FACEBOOK_CLIENT_ID`, `AUTH_FACEBOOK_CLIENT_SECRET`,
@@ -165,8 +187,9 @@ Facebook's arm/consume is completed and must not replay. Separate runtime
 activation is now complete; this is not provider acceptance, App Review
 approval or publication.
 
-Twitch app registration still awaits owner 2FA. The live overlay uses backend
-`afa3f31` and approved controls `8645baa`, preserving unrelated live code. Google
+Twitch app registration still awaits owner 2FA. The old custom overlay used backend
+`afa3f31` and approved controls `8645baa`; the framework overlay preserves those
+controls. Google
 and Facebook staging must not repeat. Future Twitch staging needs a fresh
 reviewed binding to the new live release; the old `1535…` helper no longer fits.
 
@@ -227,6 +250,9 @@ caller-supplied destination. UI should map `AUTH_SIGNUP_REQUIRED` to sign up,
 email-permission guidance, and provider denial/failure to a retry notice. These
 are backend contracts, not authorization to edit an unapproved visual design.
 
-New tables are additive; `account_auth_states` contains ten-minute non-token
-nonce/PKCE material, hashed state and browser binding. Codes/access/ID/refresh
+The additive framework tables are `auth_accounts`, `auth_sessions`,
+`auth_verifications` and `auth_migration`. The framework owns one-use OAuth
+state/nonce/PKCE material; application gates add provider and exact-session
+binding. Legacy `account_identities` and `account_auth_states` remain retained,
+but do not own new framework sessions or callbacks. Codes/access/ID/refresh
 tokens are never persisted. Provider secrets are server-only runtime config.

@@ -1,6 +1,47 @@
 # Dedicated personal AWS account portal
 
-## Prepared Better Auth rollout — not activated
+## Live Better Auth rollout (2026-12-01)
+
+Owner-authorized release
+`27b5f1351c79dcce45fd3fdb8c1df8f1f6a390d074498b2ff0430645ea363061`
+is finalized at **https://account.emberstage.live/app**. Better Auth 1.7.29 now
+handles account authentication. The owner signed in with the existing password
+and reached the original workspace. One user, 20 devices and two device sessions
+remain; all nine legacy web sessions were permanently revoked. Signed sessions
+retain the 24-hour lifetime. No production test account was created.
+
+Controller `326b50ded41a574b4c363f063809388b31e02214e38f363c770ee860f691194b`
+and runner `25e810baf706672a5602c5702104c37f8604e09f5828f2d4797c360de1ce7ccf`
+passed independent review and 52 local safety checks. Their source commits are
+`a0a60b3` and `a2a680f`. The actual isolated Node24.22.3 guest proved migration,
+old/new login, confirmation/CSRF, atomic signup and rollback containment, plus
+all 12 unfiltered transport tests. Accepted receipt SHA256:
+`9e8e83d2de6383806acc5c4c0010a9ab424386fa6ca40856cf55c635a428bc7f`.
+
+The first rehearsal stopped before probes because the kernel emitted an empty
+route file before loopback was raised. The reviewed correction accepts only
+empty or exact-header-only files, never route rows. The failed guest and raw
+journal are retained; only the staged controller binding changed before the
+fresh successful rehearsal. Neither staging nor that correction touched the
+live database, environment or service.
+
+Production verification confirmed the native owner session, unchanged database
+inode, protected configuration and environment except the new `AUTH_SECRET`.
+Google/Facebook start/cancel checks used the existing clients and new callbacks;
+Google S256/nonce passed. Real provider token-exchange completion remains untested;
+Facebook remains app-role-only and Twitch disabled. The exact live mailer sent
+successfully to SES's success simulator as the service UID with the instance role,
+without static credentials or a user account. Backup/certbot timers are active,
+automatic restarts are zero, and the UI/fonts/shader remain unchanged.
+
+Current 36-entry manifest SHA256:
+`1b6a75dcf337f8e4bd6fa8308e35de6770ec4db180cec0d37131f7b870167b56`.
+The activation command took 10,588ms including verification; that is not measured
+per-user downtime. Retained root-only transaction and original code/environment:
+`/etc/emberstage/better-auth-transactions/a7d33c9ed5815b58f61685e99f69ae70a1c14aebea52debeee77c2d3d49dd5be/`.
+Phase: `finalized_after_explicit_parent_verification`. Never restore an older
+database or replay this controller, rehearsal or credential staging. Future
+releases require fresh reviewed live bindings.
 
 The owner authorized Google/Facebook migration; Twitch remains disabled. The
 13-file `47e56ef` auth overlay is bound to live `331b7d81…`, not all of main.
@@ -9,7 +50,8 @@ Guest-built Node24.22.3 dependencies are pinned to canonical inventory
 `e7d00a9922926a0c9aac41a43c12dd333ea8ec02aaafb5ba75dbc73db1b8243f`.
 Google/Facebook retain both callback paths and existing credentials.
 
-`release-better-auth.py --execute PAYLOAD_FILE PAYLOAD_SHA256` stages only.
+For a fresh reviewed binding, `release-better-auth.py --execute PAYLOAD_FILE
+PAYLOAD_SHA256` stages only. The completed binding above is consumed.
 Activation requires an independently reviewed controller plus the exact receipt
 from `rehearse-better-auth.py CONTROLLER_PATH PAYLOAD_SHA256 NEW_RELEASE_SHA256`.
 Keep the hash-pinned `provider-transport.test.js` beside the runner. Its 12 real
