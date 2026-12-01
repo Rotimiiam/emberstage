@@ -29,6 +29,7 @@ function createMockElement(tag, id = '') {
       contains: () => false
     },
     setAttribute: () => {},
+    removeAttribute: () => {},
     matches: () => false,
     closest: () => null,
     listeners: {},
@@ -462,17 +463,136 @@ test('streaming_dock: token refresh race safety and renderDestinations safe text
   assert.ok(!scriptContent.includes('broadcast.innerHTML ='), 'Should not contain dangerous assignment to innerHTML');
 });
 
-test('frontend copy reflects OBS-start auto-go-live approval flow', () => {
+test('frontend copy separates destination permission from encoder and broadcast state', () => {
   const appJsCode = fs.readFileSync(appJsPath, 'utf8');
   const dockHtml = fs.readFileSync(dockPath, 'utf8');
 
-  assert.ok(appJsCode.includes('approved to auto-go-live when OBS starts streaming'));
-  assert.ok(appJsCode.includes('approved YouTube channels should go live automatically without a second Go Live click'));
+  assert.ok(appJsCode.includes('Automatic go-live enabled for this destination.'));
+  assert.ok(appJsCode.includes('Permission does not mean the broadcast is ready or live.'));
   assert.ok(!appJsCode.includes('Go Live on YouTube'));
 
   assert.ok(dockHtml.includes('Portal controls approval.'));
   assert.ok(dockHtml.includes('No approved channels'));
   assert.ok(dockHtml.includes('Approved channels should join automatically.'));
+});
+
+function youtubeCardContext(destination = {}) {
+  const dom = createMockDOM();
+  const context = vm.createContext({ ...dom, console, URL, URLSearchParams,
+    setTimeout: () => {}, clearTimeout: () => {}, setInterval: () => {},
+    fetch: async () => ({ ok: true, text: async () => '{}' })
+  });
+  vm.runInContext(fs.readFileSync(appJsPath, 'utf8'), context);
+  const state = vm.runInContext('state', context);
+  const target = { id: 'yt-1', provider: 'youtube', name: 'Your channel', selected: true };
+  state.providerTargets = [target];
+  state.setup.destinations = [{ id: target.id, provider: 'youtube', name: target.name, selected: true, ...destination }];
+  const render = () => vm.runInContext('renderProviderTargetRow(state.providerTargets[0])', context);
+  return { context, state, target, render, dom };
+}
+
+test('YouTube card: current connected destination requires a broadcast, not invented telemetry', () => {
+  const styles = fs.readFileSync(path.join(path.dirname(appJsPath), 'app.css'), 'utf8');
+  const cardStyles = styles.match(/\.destination-list \.channel-card\.youtube-channel-card \{([^}]*)\}/)[1];
+  assert.match(cardStyles, /align-items: stretch;/, 'Header toggle and Plan footer must stretch to the right edge');
+  const { render } = youtubeCardContext({ connected: true, ready: false, status: 'setup-required', detail: 'YouTube broadcast selection or creation is required.', broadcast: null, delivery: null });
+  const html = render();
+  assert.match(html, /Choose a broadcast/);
+  assert.match(html, /Select or create a broadcast to finish setup\./);
+  assert.match(html, /Automatic go-live enabled for this destination\./);
+  assert.match(html, /data-view="broadcasts">Plan<\/button>/);
+  assert.match(html, /viewBox="0 0 28 20".*fill="#FF0000"/);
+  assert.match(html, /<span>Auto go-live<\/span>/);
+  assert.doesNotMatch(html, /OBS|Unknown|Offline|Not streaming|Waiting for encoder|status-chip-success|Live status unavailable/);
+  assert.doesNotMatch(html.match(/<input[^>]+>/)[0], /disabled/);
+});
+
+test('YouTube card: unknown fallback does not imply connected, ready, receiving or live', () => {
+  const { render } = youtubeCardContext({ delivery: { relayState: 'unknown', streamStatus: 'unknown', broadcastStatus: 'unknown' } });
+  const html = render();
+  assert.match(html, /Live status unavailable/);
+  assert.match(html, /No relay update has been reported\./);
+  assert.doesNotMatch(html, /Connected|Unknown|Not streaming|Waiting for encoder|Broadcast Live|Receiving Active/);
+});
+
+test('YouTube card: reported broadcast, relay and receiving facts remain separate from permission', () => {
+  const { state, render } = youtubeCardContext({ delivery: { relayState: 'relaying', streamStatus: 'active', broadcastStatus: 'live' } });
+  assert.match(render(), /Broadcast Live/);
+  assert.match(render(), /Relay Relaying · Receiving Active · Broadcast Live/);
+  state.setup.destinations[0].delivery.broadcastStatus = 'unknown';
+  assert.match(render(), /Relay Relaying/);
+  assert.doesNotMatch(render(), /Broadcast Live/);
+  state.setup.destinations[0].delivery.relayState = 'unknown';
+  assert.match(render(), /Receiving Active/);
+  state.setup.destinations[0].delivery = null;
+  state.setup.destinations[0].broadcast = { title: 'Service', lifeCycleStatus: 'live' };
+  assert.match(render(), /Live status unavailable/);
+  assert.match(render(), /Selected broadcast: Service · Live/);
+  assert.doesNotMatch(render(), /<strong>Broadcast Live<\/strong>/);
+});
+
+test('YouTube card: off and explicit reconnect retain selection and Plan navigation', () => {
+  const { target, state, render } = youtubeCardContext({ connected: true });
+  target.selected = false;
+  assert.match(render(), /Automatic go-live off/);
+  assert.match(render(), /Automatic go-live is disabled for this destination\./);
+  assert.doesNotMatch(render(), /Automatic go-live enabled|checked/);
+  state.setup.destinations[0].connected = false;
+  target.selected = true;
+  assert.match(render(), /Connection needs attention/);
+  assert.match(render(), /Open Channels to reconnect\./);
+  assert.match(render(), /data-view="broadcasts">Plan<\/button>/);
+  assert.doesNotMatch(render(), /Offline/);
+  assert.doesNotMatch(render().match(/<input[^>]+>/)[0], /disabled/);
+});
+
+test('YouTube card: actual broadcast details and target attributes are escaped; missing readiness is not fabricated', () => {
+  const { target, state, render } = youtubeCardContext({ broadcast: { title: '<script>bad</script>', privacyStatus: '<private>' } });
+  target.name = 'Name <img src=x>';
+  target.id = 'yt" onfocus="bad';
+  state.setup.destinations[0].id = target.id;
+  const html = render();
+  assert.match(html, /Name &lt;img src=x&gt;/);
+  assert.match(html, /&lt;script&gt;bad&lt;\/script&gt;/);
+  assert.match(html, /data-target-id="yt&quot; onfocus=&quot;bad"/);
+  assert.match(html, /data-view="broadcasts">Edit<\/button>/);
+  assert.doesNotMatch(html, /<script>|<img| · Ready/);
+  assert.match(html, /Live status unavailable/);
+});
+
+test('YouTube card: existing busy/session locks remain, Plan is navigation, server role/entitlement denial survives', async () => {
+  const { context, state, render } = youtubeCardContext({ connected: false });
+  vm.runInContext('setBusy("toggle-target-yt-1", true)', context);
+  assert.match(render().match(/<input[^>]+>/)[0], /disabled/);
+  vm.runInContext('setBusy("toggle-target-yt-1", false)', context);
+  state.setup.stream = { status: 'reserved' };
+  assert.match(render().match(/<input[^>]+>/)[0], /disabled/);
+  assert.doesNotMatch(render().match(/<button[^>]+>/)[0], /disabled/);
+  assert.doesNotMatch(vm.runInContext('sessionLockCopy()', context), /OBS/);
+  state.setup.stream = null;
+  const calls = [];
+  context.apiCall = async (method, path) => { calls.push({ method, path }); throw new Error('Workspace permission or entitlement denied'); };
+  context.renderChannelsPanel = () => {};
+  await vm.runInContext('toggleDestinationSelection("yt-1", true)', context);
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].path, '/api/workspaces/null/providers/targets/yt-1/select');
+  assert.equal(state.ui.statuses.channels.type, 'danger');
+  assert.match(state.ui.statuses.channels.message, /permission or entitlement denied/);
+  assert.equal(vm.runInContext('isBusy("toggle-target-yt-1")', context), false);
+});
+
+test('YouTube card: successful selection removes only its duplicate notice, preserving refresh errors', async () => {
+  const { context, state } = youtubeCardContext();
+  context.apiCall = async () => ({});
+  context.renderChannelsPanel = () => {};
+  context.renderApp = () => {};
+  context.loadWorkspaceData = async () => {};
+  await vm.runInContext('toggleDestinationSelection("yt-1", true)', context);
+  assert.equal(state.ui.statuses.channels, undefined);
+  context.loadWorkspaceData = async () => vm.runInContext('setStatus("channels", "danger", "Refresh failed")', context);
+  await vm.runInContext('toggleDestinationSelection("yt-1", false)', context);
+  assert.equal(state.ui.statuses.channels.type, 'danger');
+  assert.equal(state.ui.statuses.channels.message, 'Refresh failed');
 });
 
 test('frontend branding uses the local mark and exported text wordmark', () => {

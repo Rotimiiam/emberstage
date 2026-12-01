@@ -1472,7 +1472,7 @@ function toneForBroadcast(value) {
 
 function sessionLockCopy() {
   if (!isSetupLocked()) return '';
-  return `<div class="lock-note">Setup-changing actions are locked while the current OBS session is ${escapeHtml(currentStreamStatus())}. End broadcast stays available below, but normal YouTube auto-go-live approval happens before OBS starts.</div>`;
+  return `<div class="lock-note">Setup-changing actions are locked while the current stream session is ${escapeHtml(currentStreamStatus())}. End broadcast stays available below. Automatic go-live permissions are set before the session starts.</div>`;
 }
 
 function deviceHasKey(device) {
@@ -1596,6 +1596,7 @@ function renderEncoderPanel() {
 }
 
 function renderProviderTargetRow(target) {
+  if (target.provider === 'youtube') return renderYoutubeDestinationCard(target);
   const destination = findDestinationById(target.id);
   const relay = destination?.delivery?.relayState || 'unknown';
   const broadcast = destination?.broadcast;
@@ -1632,7 +1633,7 @@ function renderProviderTargetRow(target) {
       </div>
       <div class="channel-detail">
         <div class="destination-row-extra">${escapeHtml(summary)}</div>
-        <div class="destination-row-extra destination-approval-copy">${target.selected ? 'Approved for auto-go-live when OBS starts streaming.' : 'Disabled channels stay connected but out of the live path.'}</div>
+        <div class="destination-row-extra destination-approval-copy">${target.selected ? 'Automatic go-live enabled for this destination.' : 'Disabled channels stay connected but out of the live path.'}</div>
         ${facebookPrivacyNote ? `<div class="destination-row-extra">${escapeHtml(facebookPrivacyNote)}</div>` : ''}
         <div class="delivery-pill-set delivery-pill-set-wrap delivery-pill-set-compact">
           ${meterPill(`Relay ${titleCase(relay)}`, toneForRelay(relay))}
@@ -1641,6 +1642,60 @@ function renderProviderTargetRow(target) {
         </div>
         ${broadcast ? `<details class="portal-details portal-details-inline"><summary>Details</summary><div class="portal-details-body">Broadcast: <strong>${escapeHtml(broadcast.title || 'Untitled')}</strong> · ${escapeHtml(titleCase(broadcast.lifeCycleStatus || 'ready'))}</div></details>` : ''}
       </div>
+    </article>
+  `;
+}
+
+function youtubeDestinationStatus(target, destination) {
+  if (destination?.connected === false) return { title: 'Connection needs attention', detail: 'Open Channels to reconnect.', attention: true };
+  if (!target.selected) return { title: 'Automatic go-live off', detail: 'Automatic go-live is disabled for this destination.' };
+  const delivery = destination?.delivery;
+  const asserted = (value) => typeof value === 'string' && value.trim() && value.toLowerCase() !== 'unknown';
+  if (asserted(delivery?.broadcastStatus)) return { title: `Broadcast ${titleCase(delivery.broadcastStatus)}`, detail: 'Reported YouTube broadcast status.' };
+  if (asserted(delivery?.relayState)) return { title: `Relay ${titleCase(delivery.relayState)}`, detail: 'Reported destination relay status.' };
+  if (asserted(delivery?.streamStatus)) return { title: `Receiving ${titleCase(delivery.streamStatus)}`, detail: 'Reported YouTube receiving status.' };
+  if (!destination?.broadcast && (destination?.status === 'setup-required' || destination?.detail === 'YouTube broadcast selection or creation is required.')) {
+    return { title: 'Choose a broadcast', detail: 'Select or create a broadcast to finish setup.' };
+  }
+  if (destination?.status === 'setup-required') return { title: 'Setup required', detail: destination.detail || 'Finish destination setup in Channels.' };
+  if (destination?.ready === true) return { title: 'Destination setup ready', detail: 'Live status is reported separately from setup readiness.' };
+  if (destination?.ready === false) return { title: 'Destination setup incomplete', detail: destination.detail || 'Finish destination setup in Channels.' };
+  return { title: 'Live status unavailable', detail: 'No relay update has been reported.' };
+}
+
+function renderYoutubeDestinationCard(target) {
+  const destination = findDestinationById(target.id);
+  const status = youtubeDestinationStatus(target, destination);
+  const broadcast = destination?.broadcast;
+  const broadcastDetails = broadcast ? [broadcast.title, broadcast.privacyStatus && titleCase(broadcast.privacyStatus), broadcast.lifeCycleStatus && titleCase(broadcast.lifeCycleStatus)].filter(Boolean).join(' · ') : '';
+  const telemetry = [
+    ['Relay', destination?.delivery?.relayState],
+    ['Receiving', destination?.delivery?.streamStatus],
+    ['Broadcast', destination?.delivery?.broadcastStatus]
+  ].filter(([, value]) => typeof value === 'string' && value.trim() && value.toLowerCase() !== 'unknown');
+  return `
+    <article class="destination-toggle-row channel-card youtube-channel-card ${target.selected ? 'destination-toggle-row-selected' : ''}">
+      <div class="youtube-card-head">
+        <div class="youtube-card-identity">
+          <svg class="youtube-card-mark" viewBox="0 0 28 20" fill="none" aria-hidden="true"><rect width="28" height="20" rx="4.5" fill="#FF0000"/><polygon points="11,5.5 19,10 11,14.5" fill="#FFFFFF"/></svg>
+          <div class="youtube-card-name"><strong>${escapeHtml(target.name)}</strong><span>YouTube</span></div>
+        </div>
+        <label class="youtube-card-toggle">
+          <span>Auto go-live</span>
+          <span class="youtube-card-toggle-hit">
+            <input type="checkbox" data-action="toggle-provider-target" data-target-id="${escapeHtml(target.id)}" aria-label="Auto go-live for ${escapeHtml(target.name)}" ${target.selected ? 'checked' : ''} ${isSetupLocked() || isBusy(`toggle-target-${target.id}`) ? 'disabled' : ''}>
+            <span class="youtube-card-toggle-track" aria-hidden="true"></span>
+          </span>
+        </label>
+      </div>
+      <div class="youtube-card-status ${status.attention ? 'youtube-card-attention' : ''}">
+        <strong>${escapeHtml(status.title)}</strong>
+        <p>${escapeHtml(status.detail)}</p>
+        ${telemetry.length > 1 || (!target.selected || status.attention) && telemetry.length ? `<div class="youtube-card-telemetry">${telemetry.map(([label, value]) => `${label} ${escapeHtml(titleCase(value))}`).join(' · ')}</div>` : ''}
+        ${broadcastDetails ? `<div class="youtube-card-broadcast">Selected broadcast: ${escapeHtml(broadcastDetails)}</div>` : ''}
+      </div>
+      ${target.selected ? '<div class="youtube-card-permission">Automatic go-live enabled for this destination.</div>' : ''}
+      <div class="youtube-card-actions"><button class="btn btn-secondary btn-compact" type="button" data-action="open-view" data-view="broadcasts">${broadcast ? 'Edit' : 'Plan'}</button></div>
     </article>
   `;
 }
@@ -1754,7 +1809,7 @@ function renderDestinationBoard() {
               ${statusChip(destination.selected ? 'Approved' : 'Ignored', destination.selected ? 'success' : 'muted')}
             </div>
             <p class="section-copy">${escapeHtml(destination.detail || 'No extra status available.')}</p>
-            <div class="destination-row-extra">${destination.selected ? 'Enabled here means approved to join automatically when OBS starts.' : 'Disabled, disconnected, or unapproved channels stay out of the auto-go-live path.'}</div>
+            <div class="destination-row-extra">${destination.selected ? 'Automatic go-live enabled for this destination.' : 'Disabled, disconnected, or unapproved channels stay out of the auto-go-live path.'}</div>
             ${destination.broadcast ? `<div class="destination-broadcast">Broadcast: <strong>${escapeHtml(destination.broadcast.title || 'Untitled')}</strong> · ${escapeHtml(titleCase(destination.broadcast.lifeCycleStatus || 'ready'))}</div>` : ''}
             <div class="delivery-pill-set delivery-pill-set-wrap">
               ${meterPill(`Relay ${titleCase(relay)}`, toneForRelay(relay))}
@@ -1933,12 +1988,12 @@ function renderYouTubeStudio() {
               </div>
               ${currentBroadcast ? statusChip(titleCase(currentBroadcast.lifeCycleStatus || 'ready'), toneForBroadcast(currentBroadcast.lifeCycleStatus)) : statusChip('Select one first', 'muted')}
             </div>
-            <p class="section-copy">Normal path: pick the broadcast here, keep privacy accurate, and enable the channel. Once OBS Start Streaming is clicked, approved YouTube channels should go live automatically without a second Go Live click. End broadcast still does not stop OBS.</p>
+            <p class="section-copy">Select or create a broadcast, check its privacy, and enable automatic go-live for the destination. Permission does not mean the broadcast is ready or live. End broadcast changes only the selected YouTube broadcast, not the incoming stream.</p>
             ${renderStatus('youtube-update')}
             ${currentBroadcast ? `
               <div class="inline-status inline-status-pending auto-live-note">
                 <strong>${escapeHtml(target?.name || 'This YouTube channel')}</strong>
-                <span>${target?.selected ? ' is approved to auto-go-live when OBS starts streaming.' : ' is not approved yet. Enable this channel in Destinations if you want OBS start to send it live automatically.'}</span>
+                <span>${target?.selected ? ' — Automatic go-live enabled for this destination.' : ' — Automatic go-live is disabled for this destination.'}</span>
               </div>
               <details class="subordinate-shell" open>
                 <summary>
@@ -2484,7 +2539,8 @@ async function toggleDestinationSelection(targetId, selected) {
       ? `/api/workspaces/${state.activeWorkspaceId}/streams/custom-targets/${targetId}/${selected ? 'select' : 'deselect'}`
       : `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${targetId}/${selected ? 'select' : 'deselect'}`;
     await apiCall('POST', path);
-    await refreshWorkspaceAfterMutation('channels', `${destination.name} ${selected ? 'approved to auto-go-live with OBS' : 'removed from OBS auto-go-live approval'}.`);
+    await refreshWorkspaceAfterMutation('channels', destination.provider === 'youtube' ? '' : `${destination.name} ${selected ? 'approved for automatic go-live' : 'removed from automatic go-live approval'}.`);
+    if (destination.provider === 'youtube' && state.ui.statuses.channels?.type === 'pending' && state.ui.statuses.channels.message === `${selected ? 'Approving' : 'Removing'} ${destination.name}…`) clearStatus('channels');
   } catch (error) {
     setStatus('channels', 'danger', apiErrorMessage(error));
   } finally {
@@ -2718,8 +2774,8 @@ async function handleTransitionBroadcast(targetId, status) {
   const confirmed = await openConfirmModal({
     title: `${action}?`,
     copy: status === 'live'
-      ? 'This only transitions the selected YouTube broadcast. It does not start OBS or make any other destination public.'
-      : 'This only completes the selected YouTube broadcast. It does not stop OBS or change ingest state by itself.',
+      ? 'This only transitions the selected YouTube broadcast. It does not start the incoming stream or make any other destination public.'
+      : 'This only completes the selected YouTube broadcast. It does not stop the incoming stream or change ingest state by itself.',
     confirmLabel: action,
     confirmTone: status === 'complete' ? 'danger' : 'success'
   });
