@@ -1,5 +1,41 @@
 # Dedicated personal AWS account portal
 
+## Live YouTube destination card (2026-12-01)
+
+Owner-authorized frontend-only release
+`6db531707ae0d7471faffb85ee66e62a909dbe5cf75880ecfbe342316bb59186`
+is live at **https://account.emberstage.live/app**. It overlays approved Stitch
+screen `fab68f4bc7af4f2d92c7ed4c702e2b20` (corrected encoder-neutral copy) and
+the already-pushed single-bind theme fix from `d662b36`. Source commit `75155e8`;
+static controller commit `f4807b2`, SHA256
+`3cf80228ad725b890a25f86a8c8de38370db4a6698119914c64f412ac001a57f`.
+
+Only `server/public/app.js` and `server/public/app.css` changed over the
+authoritative Better Auth base `27b5f1351c79dcce45fd3fdb8c1df8f1f6a390d074498b2ff0430645ea363061`.
+The host-built 37-entry bundle was verified before and after cutover: 36 source
+files, the expected UI hashes, and the canonical dependency inventory
+`e7d00a9922926a0c9aac41a43c12dd333ea8ec02aaafb5ba75dbc73db1b8243f`. New
+36-entry manifest SHA256:
+`194c1880f3fe098d4bd02c908af3834955499c6b36d63ed7d1bd22ba07c7d0be`.
+No backend, database, environment, secret, IAM, Nango or SES configuration changed;
+no npm install ran. The old release is retained for code-only rollback; older
+database state must never be restored.
+
+The reviewed controller executed once with all five cutover markers. Independent
+post-release verification confirmed the retained protected files, database inode
+and integrity, one user, 20 devices, two device sessions, zero web sessions,
+active service with zero restarts, unchanged Better Auth/Google/Facebook/Twitch
+configuration, and exact public asset hashes. The signed-in Work browser showed
+`Choose a broadcast` for the actual connected-but-setup-required YouTube target,
+and one theme-control click changed the palette exactly once before the original
+light preference was restored. Three embedded fonts remained loaded; desktop,
+816px Review and 390/320px mobile layouts had no horizontal overflow in both
+themes. Storyboard states for relay status, selected broadcasts and reconnect
+were covered by focused Node24 checks, not by new production signups or publishing.
+
+The static controller binding is consumed. Future releases require fresh reviewed
+live bindings, never replay of this payload or a database restore.
+
 ## Live Better Auth rollout (2026-12-01)
 
 Owner-authorized release
