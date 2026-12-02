@@ -1,5 +1,22 @@
 # Dedicated personal AWS account portal
 
+## Live Sentry observability rollout (2026-12-02)
+
+Owner-authorized release
+`ad73d2166f3964882b7676ff6ca57e1bdad807f8c8a6368e046dce2177835a09`
+is finalized at **https://account.emberstage.live/app**. It overlays only the
+privacy-filtered Sentry SDK changes (`23e6cc7` and `dad7c5e`) onto live base
+`d0e9ac449e292ef874d6714a0b14d4018536a2028514bdd96a3156e5ee365fb6`, installs
+`@sentry/node@11.22.0` and `@sentry/browser@11.22.0` via scrubbed
+`npm ci --omit=dev --ignore-scripts`, and adds `SENTRY_DSN`,
+`SENTRY_ENVIRONMENT=production`, and `SENTRY_RELEASE=emberstage-server@1.0.0` to
+`/etc/emberstage/runtime.env`. Database, Better Auth, SES, Nango, and
+`0b2835f` remain untouched/unmerged into this release. Both Sentry projects
+(`emberstage-server` and `emberstage-portal`) have **Prevent Storing of IP
+Addresses** enabled, and `Telegram Alerts Bot` is wired to the `Emberstage`
+Telegram group. Old release `d0e9ac44…` is retained for code-only rollback;
+never restore an older database.
+
 ## Live shared provider destination cards (2026-12-01)
 
 Owner-authorized release

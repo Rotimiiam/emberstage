@@ -6,6 +6,9 @@ import { Readable } from 'node:stream';
 process.env.NODE_ENV = 'test';
 process.env.DATABASE_URL = ':memory:';
 process.env.FAKE_WORKERS = 'true';
+process.env.APP_BASE_URL = 'http://localhost';
+process.env.AUTH_SECRET = 'synthetic-auth-secret-distinct-from-encryption-32-bytes!';
+process.env.SES_FROM_EMAIL = 'verified@example.invalid';
 process.env.ENCRYPTION_SECRET = 'synthetic-only-admission-encryption-secret';
 process.env.PAYSTACK_SECRET_KEY = 'sk_test_synthetic';
 process.env.PAYSTACK_PLAN_CODE = 'PLN_synthetic';
@@ -18,6 +21,9 @@ const { handleRequest, drainStreamOperations, expireStreamingSessions } = await 
 const { db, initDatabase } = await import('../src/db.js');
 const { workerManager } = await import('../src/worker-manager.js');
 const { encrypt } = await import('../src/crypto-utils.js');
+const { mailer } = await import('../src/ses-mailer.js');
+const verificationLinks = new Map();
+mailer.send = async ({ to, link }) => { verificationLinks.set(to, link); };
 initDatabase();
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const future = () => new Date(Date.now() + 86400000).toISOString();
@@ -45,11 +51,11 @@ function fixture({ paid = true, targets = 1, payment = true } = {}) {
     VALUES (?, ?, 'synthetic', 'rtmps://synthetic.invalid/live', ?, 1, ?)`,
   ['crt_' + id + '_' + n, workspaceId, encrypt('destination-secret-' + id, process.env.ENCRYPTION_SECRET), now]);
   const userId = 'usr_' + id;
-  const sessionId = 'web_' + id;
-  db.run('INSERT INTO users (id,email,password_hash,created_at) VALUES (?, ?, ?, ?)', [userId, id + '@example.invalid', 'not-used', now]);
+  const email = id + '@example.invalid';
+  db.run('INSERT INTO users (id,email,password_hash,created_at,auth_email,auth_name,auth_email_verified,auth_updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)',
+    [userId, email, 'not-used', now, email, id, now]);
   db.run("INSERT INTO memberships (workspace_id,user_id,role) VALUES (?, ?, 'owner')", [workspaceId, userId]);
-  db.run('INSERT INTO web_sessions (id,user_id,csrf_secret,expires_at) VALUES (?, ?, ?, ?)', [sessionId, userId, id, future()]);
-  return { workspaceId, deviceId, token, persistentKey, cookie: `session_id=${sessionId}; _csrf=${id}`, csrf: id };
+  return { workspaceId, deviceId, token, persistentKey };
 }
 
 async function request(path, { f, method = 'GET', body = '', headers = {} } = {}) {
@@ -68,6 +74,45 @@ async function request(path, { f, method = 'GET', body = '', headers = {} } = {}
   };
   await handleRequest(req, res);
   return { status, data, headers: responseHeaders };
+}
+async function attachWebSession(f) {
+  const email = `owner_${++sequence}@example.invalid`;
+  const password = 'Password123!';
+  const reg = await request('/api/auth/register', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+    body: JSON.stringify({ email, password, workspaceName: `ws_${sequence}` })
+  });
+  assert.equal(reg.status, 201, JSON.stringify(reg.data));
+  const parseCookiesFrom = (headers) => {
+    const raw = headers['set-cookie'];
+    const list = Array.isArray(raw) ? raw : [raw].filter(Boolean);
+    const out = {};
+    for (const sc of list) {
+      const [k, v] = String(sc).split(';')[0].split('=');
+      if (k && v) out[k.trim()] = v.trim();
+    }
+    return out;
+  };
+  const regCookies = parseCookiesFrom(reg.headers);
+  const token = new URL(verificationLinks.get(email)).hash.split('=')[1];
+  const verify = await request('/api/auth/verify-email', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'http://localhost', cookie: `session_id=${regCookies.session_id}; _csrf=${regCookies._csrf}`, 'x-csrf-token': regCookies._csrf },
+    body: JSON.stringify({ token })
+  });
+  assert.equal(verify.status, 200);
+  const login = await request('/api/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'http://localhost' },
+    body: JSON.stringify({ email, password })
+  });
+  assert.equal(login.status, 200);
+  const parsed = parseCookiesFrom(login.headers);
+  db.run("INSERT INTO memberships (workspace_id,user_id,role) VALUES (?, ?, 'owner')", [f.workspaceId, reg.data.user.id]);
+  f.cookie = `session_id=${parsed.session_id}; _csrf=${parsed._csrf}`;
+  f.csrf = parsed._csrf;
+  return f;
 }
 const admission = (f, body = '') => request('/api/device/publish-admission', { f, method: 'POST', body });
 const callback = (name, clientid = 'synthetic-client', done = false) => request('/api/streams/' + (done ? 'publish_done' : 'publish'), {
@@ -210,7 +255,7 @@ test('done uses exact capability hash and client identity despite persistent-key
 });
 
 test('explicit stop and web revoke both null capability hash', async () => {
-  const f = fixture();
+  const f = await attachWebSession(fixture());
   const first = (await admission(f)).data;
   assert.equal((await stop(f, first.streamId)).status, 200);
   assert.equal(session(first.streamId).stream_key_hash, null);
@@ -281,7 +326,7 @@ test('URL/key/destination choices and malformed bodies are rejected', async () =
 });
 
 test('cookies denied, pending/invalid-expiry access denied, device rotate denied, retired start web-only', async () => {
-  const f = fixture();
+  const f = await attachWebSession(fixture());
   for (const path of ['/api/device/publish-admission', '/api/device/publish-status']) {
     const method = path.endsWith('admission') ? 'POST' : 'GET';
     assert.equal((await request(path, { method, headers: { cookie: f.cookie, 'x-csrf-token': f.csrf } })).status, 401);
