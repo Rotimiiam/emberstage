@@ -374,6 +374,13 @@ export function installAccountAuth({ addRoute, json, readBody, getRuntime, datab
           const status = response.status >= 500 ? 503 : route === 'register' && ![401, 403, 429].includes(response.status) ? 400 : response.status;
           return error(res, status);
         }
+        if (route === 'login') {
+          const baBody = await response.clone().json().catch(() => ({}));
+          if (baBody?.twoFactorRedirect === true) {
+            const methods = Array.isArray(baBody.twoFactorMethods) ? baBody.twoFactorMethods.filter((m) => typeof m === 'string' && m.length <= 32) : [];
+            return json(res, { twoFactorRequired: true, methods: methods.length ? methods : ['totp'] }, 200);
+          }
+        }
         const context = await resultSession(runtime, req, response);
         if (!context) return error(res, 503);
         res.setHeader('Set-Cookie', [...response.headers.getSetCookie(), csrfCookie(context.session.csrf_secret, settings)]);

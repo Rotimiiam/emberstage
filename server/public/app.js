@@ -806,6 +806,8 @@ let registerMailSent = null;
 let confirmBusy = false;
 let authNotice = null;
 let verifiedEmail = '';
+let authFlow = { mode: '', email: '', methods: [] };
+let authFeatureConfig = {};
 const ACCOUNT_AUTH_PROVIDERS = ['google', 'facebook', 'twitch'];
 let accountAuthConfig = {};
 let accountAuthPending = '';
@@ -905,6 +907,8 @@ function accountEmail() {
 }
 
 function authCardMode() {
+  if (authFlow.mode === 'otp') return 'otp';
+  if (authFlow.mode === 'two-factor') return 'two-factor';
   if (confirmBusy) return 'confirming';
   if (verifyLinkInvalid) return 'invalid';
   if (pendingVerifyToken && state.user) return 'confirm';
@@ -958,13 +962,24 @@ function renderAuthView() {
   const confirmButton = document.getElementById('auth-confirm-primary');
   const confirmStatus = document.getElementById('auth-confirm-status');
   const confirmBack = document.getElementById('auth-confirm-back-row');
+  const otpPanel = document.getElementById('auth-otp-panel');
+  const twoFactorPanel = document.getElementById('auth-two-factor-panel');
+  const magicButton = document.getElementById('magic-link-auth-button');
+  const turnstileSlot = document.getElementById('auth-turnstile-slot');
   if (!verificationAvailable) state.isRegisterMode = false;
   const mode = authCardMode();
-  const panel = mode === 'check-email' || mode === 'confirm' || mode === 'confirming' || mode === 'invalid';
+  const panel = ['check-email', 'confirm', 'confirming', 'invalid', 'otp', 'two-factor'].includes(mode);
   const email = accountEmail();
 
   if (form) form.hidden = panel;
-  if (confirmPanel) confirmPanel.hidden = !panel;
+  if (confirmPanel) confirmPanel.hidden = mode !== 'check-email' && mode !== 'confirm' && mode !== 'confirming' && mode !== 'invalid';
+  if (otpPanel) otpPanel.hidden = mode !== 'otp';
+  if (twoFactorPanel) twoFactorPanel.hidden = mode !== 'two-factor';
+  if (magicButton) {
+    magicButton.hidden = !authFeatureConfig.magicLink || !verificationAvailable;
+    magicButton.disabled = !!state.ui.authPending || !!accountAuthPending;
+  }
+  if (turnstileSlot) turnstileSlot.hidden = !authFeatureConfig.captcha;
   if (workspaceGroup) workspaceGroup.style.display = mode === 'register' ? 'block' : 'none';
   if (toggleCopy) toggleCopy.hidden = !verificationAvailable;
   if (toggleLink) toggleLink.hidden = !verificationAvailable;
@@ -1031,6 +1046,14 @@ function renderAuthView() {
       confirmStatus.textContent = mode === 'confirming' ? 'Confirming…' : '';
     }
     if (confirmBack) confirmBack.hidden = mode === 'confirming';
+  } else if (mode === 'otp') {
+    modeLabel.textContent = 'One-time code';
+    authTitle.textContent = 'Check your email';
+    authSubcopy.textContent = `Enter the six-digit code sent to ${authFlow.email || email || 'your email'}.`;
+  } else if (mode === 'two-factor') {
+    modeLabel.textContent = 'Two-factor';
+    authTitle.textContent = 'Verify it is you';
+    authSubcopy.textContent = 'Enter a code from your authenticator app, or use a backup code.';
   } else if (mode === 'invalid') {
     modeLabel.textContent = 'Link not valid';
     authTitle.textContent = "This link can't be used";
@@ -1146,6 +1169,7 @@ function setActiveView(viewName, options = {}) {
     section.hidden = !active;
     section.classList?.toggle('is-active', active);
   });
+  if (nextView === 'workspace' && state.user) renderAuthSecurityPanel();
 
   document.querySelectorAll?.('[data-action="open-view"]').forEach((button) => {
     const active = button.dataset.view === nextView;
@@ -1294,6 +1318,7 @@ async function configureProductAuth() {
     if (authConfig?.emailVerification) {
       verificationAvailable = authConfig.emailVerification.available !== false;
     }
+    authFeatureConfig = authConfig?.features || {};
     if (auth0Button) {
       auth0Button.hidden = !authConfig?.auth0?.enabled;
       auth0Button.style.display = authConfig?.auth0?.enabled ? '' : 'none';
@@ -3122,6 +3147,8 @@ function authFailureCopy(error) {
 
 function clearLocalAccount() {
   if (state.ui?.modal?.open) closeModal(false);
+  resetAuthFlow();
+  authFeatureConfig = {};
   state.user = null;
   state.workspaces = [];
   state.activeWorkspaceId = null;
@@ -3262,6 +3289,138 @@ async function confirmEmail() {
   }
 }
 
+
+async function showAuthNotice(type, message) {
+  authNotice = { type, message };
+  paintAuthAlert();
+}
+
+async function afterAuthSuccess() {
+  resetAuthFlow();
+  await init();
+}
+
+function resetAuthFlow() {
+  authFlow = { mode: '', email: '', methods: [] };
+}
+
+function setAuthFlowStatus(id, type, message) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = message;
+  el.className = `auth-confirm-status${type === 'danger' ? ' alert-danger' : ''}`;
+  el.hidden = !message;
+}
+
+function normalizeEmailFromInput(value) {
+  const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) && email.length <= 254 ? email : null;
+}
+
+async function handleMagicLinkSend() {
+  const email = normalizeEmailFromInput(document.getElementById('auth-email')?.value);
+  if (!email) { showAuthNotice('danger', 'Enter a valid email address first.'); return; }
+  authFlow = { mode: 'otp', email, methods: ['email-otp'] };
+  setAuthFlowStatus('auth-otp-status', 'info', 'Sending a sign-in code…');
+  renderAuthView();
+  try {
+    await apiCall('POST', '/api/auth/magic-link/send', { email, callbackURL: '/app' });
+    setAuthFlowStatus('auth-otp-status', 'info', 'Check your email for a six-digit code.');
+  } catch (error) {
+    setAuthFlowStatus('auth-otp-status', 'danger', apiErrorMessage(error));
+  }
+}
+
+async function handleOtpVerify() {
+  const code = String(document.getElementById('auth-otp-code')?.value || '').replace(/\D/g, '').slice(0, 6);
+  if (!/^\d{6}$/.test(code)) { setAuthFlowStatus('auth-otp-status', 'danger', 'Enter the six-digit code.'); return; }
+  setAuthFlowStatus('auth-otp-status', 'info', 'Verifying…');
+  try {
+    await apiCall('POST', '/api/auth/email-otp/verify', { email: authFlow.email, otp: code });
+    await afterAuthSuccess();
+  } catch (error) {
+    setAuthFlowStatus('auth-otp-status', 'danger', apiErrorMessage(error));
+  }
+}
+
+async function handleOtpResend() {
+  setAuthFlowStatus('auth-otp-status', 'info', 'Sending a new code…');
+  try {
+    await apiCall('POST', '/api/auth/email-otp/send', { email: authFlow.email, type: 'sign-in' });
+    setAuthFlowStatus('auth-otp-status', 'info', 'A new code is on its way.');
+  } catch (error) {
+    setAuthFlowStatus('auth-otp-status', 'danger', apiErrorMessage(error));
+  }
+}
+
+async function handleTwoFactorVerify(useBackup = false) {
+  const raw = String(document.getElementById('auth-two-factor-code')?.value || '').trim();
+  const value = useBackup ? raw : raw.replace(/\D/g, '').slice(0, 6);
+  if (!value) { setAuthFlowStatus('auth-two-factor-status', 'danger', 'Enter a code.'); return; }
+  setAuthFlowStatus('auth-two-factor-status', 'info', 'Verifying…');
+  try {
+    const path = useBackup ? '/api/auth/two-factor/verify-backup-code' : '/api/auth/two-factor/verify-totp';
+    await apiCall('POST', path, useBackup ? { backupCode: value } : { code: value });
+    await afterAuthSuccess();
+  } catch (error) {
+    setAuthFlowStatus('auth-two-factor-status', 'danger', apiErrorMessage(error));
+  }
+}
+
+async function renderAuthSecurityPanel() {
+  const host = document.getElementById('auth-security-panel');
+  if (!host) return;
+  host.innerHTML = '<p class="section-copy">Loading account security…</p>';
+  try {
+    const [config, sessions] = await Promise.all([
+      apiCall('GET', '/api/auth/config').catch(() => ({})),
+      apiCall('GET', '/api/auth/multi-session/list').catch(() => [])
+    ]);
+    const features = config?.features || {};
+    const list = Array.isArray(sessions) ? sessions : sessions?.sessions || [];
+    const rows = list.map((session, index) => {
+      const label = session.userAgent ? String(session.userAgent).slice(0, 60) : `Session ${index + 1}`;
+      const id = String(session.id || session.token || index);
+      return `<div class="auth-session-row"><div><strong>${escapeHtml(label)}</strong><span>${escapeHtml(session.createdAt ? formatDateTime(session.createdAt) : 'Active session')}</span></div><div class="auth-session-actions"><button class="btn btn-secondary btn-compact" type="button" data-action="auth-session-switch" data-session-id="${escapeHtml(id)}">Use this session</button><button class="btn btn-secondary btn-compact" type="button" data-action="auth-session-revoke" data-session-id="${escapeHtml(id)}">Revoke</button></div></div>`;
+    }).join('');
+    host.innerHTML = `
+      <p class="section-copy">${features.twoFactor ? 'Add a second step to sign-in with your authenticator app.' : 'Two-factor setup is unavailable.'}</p>
+      <div class="panel-actions panel-actions-wrap">
+        <button class="btn" type="button" data-action="auth-2fa-enable" ${!features.twoFactor ? 'disabled' : ''}>Set up two-factor</button>
+        <button class="btn btn-secondary" type="button" data-action="auth-2fa-disable" ${!features.twoFactor ? 'disabled' : ''}>Turn off two-factor</button>
+      </div>
+      <p class="field-label">Active sessions</p>
+      ${rows || '<p class="section-copy">No other active sessions.</p>'}
+    `;
+  } catch (error) {
+    host.innerHTML = '<p class="section-copy">Account security is unavailable right now.</p>';
+  }
+}
+
+async function handleEnableTwoFactor() {
+  const confirmed = await openConfirmModal({ title: 'Set up two-factor?', copy: 'You will scan a QR code and save backup codes. Nothing changes until you verify a code.', confirmLabel: 'Set up', cancelLabel: 'Cancel' });
+  if (!confirmed) return;
+  try {
+    const result = await apiCall('POST', '/api/auth/two-factor/enable', {});
+    openPortalFormModal('Set up two-factor', 'Account security', `
+      <p class="section-copy">Scan this QR code with your authenticator app, or enter the manual key.</p>
+      <div class="auth-code-secret">${escapeHtml(result?.secret || 'Available in your authenticator setup')}</div>
+      <p class="section-copy">${escapeHtml(result?.totpURI || '')}</p>
+      <p class="field-label">Backup codes (save your real codes)</p>
+      <pre class="auth-backup-codes">${escapeHtml((result?.backupCodes || []).join('\n') || '•••••• ••••••')}</pre>
+      <div class="panel-actions panel-actions-wrap"><button class="btn" type="button" data-modal-action="confirm">Done</button></div>
+    `);
+  } catch (error) { showAuthNotice('danger', apiErrorMessage(error)); }
+}
+
+async function handleDisableTwoFactor() {
+  const confirmed = await openConfirmModal({ title: 'Turn off two-factor?', copy: 'Your account will sign in with your password only. This needs a recent sign-in.', confirmLabel: 'Turn off', cancelLabel: 'Cancel', confirmTone: 'danger' });
+  if (!confirmed) return;
+  try {
+    await apiCall('POST', '/api/auth/two-factor/disable', {});
+    await renderAuthSecurityPanel();
+  } catch (error) { showAuthNotice('danger', apiErrorMessage(error)); }
+}
 
 async function submitModalYoutubeCreate(form) {
   const targetId = form.dataset.targetId;
@@ -3407,6 +3566,16 @@ const CLICK_HANDLERS = {
   'billing-dismiss-return': () => {
     if (state.billing.returnFlow?.checking) return;
     clearBillingReturnFlow(); clearStatus('billing'); renderSubscriptionPanel();
+  },
+  'auth-2fa-enable': () => handleEnableTwoFactor(),
+  'auth-2fa-disable': () => handleDisableTwoFactor(),
+  'auth-session-switch': async (b) => {
+    await apiCall('POST', '/api/auth/multi-session/set-active', { sessionId: b.dataset.sessionId });
+    await init();
+  },
+  'auth-session-revoke': async (b) => {
+    await apiCall('POST', '/api/auth/multi-session/revoke', { sessionId: b.dataset.sessionId });
+    await renderAuthSecurityPanel();
   }
 };
 
@@ -3492,6 +3661,14 @@ function setupEventListeners() {
     backToSignIn();
   });
 
+  document.getElementById('magic-link-auth-button')?.addEventListener('click', () => handleMagicLinkSend());
+  document.getElementById('auth-otp-verify')?.addEventListener('click', () => handleOtpVerify());
+  document.getElementById('auth-otp-resend')?.addEventListener('click', () => handleOtpResend());
+  document.getElementById('auth-otp-back')?.addEventListener('click', () => { resetAuthFlow(); renderAuthView(); });
+  document.getElementById('auth-two-factor-verify')?.addEventListener('click', () => handleTwoFactorVerify(false));
+  document.getElementById('auth-two-factor-backup')?.addEventListener('click', () => handleTwoFactorVerify(true));
+  document.getElementById('auth-two-factor-back')?.addEventListener('click', () => { resetAuthFlow(); renderAuthView(); });
+
   document.getElementById('auth-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     if (state.ui.authPending || accountAuthPending || confirmBusy) return;
@@ -3527,7 +3704,13 @@ function setupEventListeners() {
         registerMailSent = registered?.verificationEmailSent === true;
       } else {
         registerMailSent = null;
-        await apiCall('POST', '/api/auth/login', { email, password }, { signal: controller.signal });
+        const loginResult = await apiCall('POST', '/api/auth/login', { email, password }, { signal: controller.signal });
+        if (generation !== state.ui.authGeneration) return;
+        if (loginResult?.twoFactorRequired === true) {
+          authFlow = { mode: 'two-factor', email, methods: Array.isArray(loginResult.methods) ? loginResult.methods : ['totp'] };
+          renderAuthView();
+          return;
+        }
       }
       if (generation !== state.ui.authGeneration) return;
       await init();
@@ -3552,6 +3735,7 @@ function setupEventListeners() {
     verifyLinkInvalid = false;
     registerMailSent = null;
     verifiedEmail = '';
+    resetAuthFlow();
     authNotice = null;
     confirmBusy = false;
     try { await requestLogout(); }

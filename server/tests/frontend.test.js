@@ -266,6 +266,36 @@ test('frontend: compact auth modes preserve workspace fields and disable unavail
   assert.equal(document.getElementById('auth-divider').hidden, true);
 });
 
+test('frontend: magic link, OTP and two-factor panels use semantic single-code inputs and config gates', () => {
+  const { document, window, localStorage } = createMockDOM();
+  const context = vm.createContext({ document, window, localStorage, console, URL, URLSearchParams });
+  const html = fs.readFileSync(appJsPath.replace('app.js', 'app.html'), 'utf8');
+  assert.match(html, /id="auth-otp-code"[^>]*inputmode="numeric"[^>]*autocomplete="one-time-code"[^>]*maxlength="6"/);
+  assert.match(html, /id="auth-two-factor-code"[^>]*inputmode="numeric"/);
+  assert.match(html, /id="auth-turnstile-slot"[^>]*hidden/);
+  assert.match(html, /id="magic-link-auth-button"[^>]*hidden/);
+
+  vm.runInContext(fs.readFileSync(appJsPath, 'utf8'), context);
+  vm.runInContext("authFeatureConfig = { magicLink: true, captcha: true }; renderAuthView()", context);
+  assert.equal(document.getElementById('magic-link-auth-button').hidden, false);
+  assert.equal(document.getElementById('auth-turnstile-slot').hidden, false);
+
+  vm.runInContext("authFlow = { mode: 'otp', email: 'owner@example.invalid', methods: ['email-otp'] }; renderAuthView()", context);
+  assert.equal(vm.runInContext('authCardMode()', context), 'otp');
+  assert.equal(document.getElementById('auth-otp-panel').hidden, false);
+  assert.equal(document.getElementById('auth-form').hidden, true);
+  assert.equal(document.getElementById('auth-methods').hidden, true);
+
+  vm.runInContext("authFlow = { mode: 'two-factor', email: 'owner@example.invalid', methods: ['totp'] }; renderAuthView()", context);
+  assert.equal(vm.runInContext('authCardMode()', context), 'two-factor');
+  assert.equal(document.getElementById('auth-two-factor-panel').hidden, false);
+  assert.equal(document.getElementById('auth-otp-panel').hidden, true);
+
+  vm.runInContext('resetAuthFlow(); renderAuthView()', context);
+  assert.equal(vm.runInContext('authCardMode()', context), 'signin');
+  assert.equal(document.getElementById('auth-form').hidden, false);
+});
+
 test('frontend: isUserInteracting checks and thumbnail constraints', () => {
   const { document, window, localStorage } = createMockDOM();
   const context = vm.createContext({

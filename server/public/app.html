@@ -414,6 +414,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
                 <p id="twitch-auth-reason" class="auth-social-reason">Checking Twitch sign-in availability…</p>
               </div>
               <div id="auth-divider" class="auth-divider" hidden><span>or continue with email</span></div>
+              <button type="button" id="magic-link-auth-button" class="btn btn-secondary btn-block" hidden>Email me a sign-in link</button>
             </div>
 
             <form id="auth-form" class="auth-form">
@@ -428,6 +429,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
               <div class="form-group">
                 <label for="auth-password">Password</label>
                 <input type="password" id="auth-password" class="form-control" required placeholder="••••••••" autocomplete="current-password">
+              </div>
+
+              <div id="auth-turnstile-slot" class="auth-turnstile-slot" hidden aria-label="Bot check placeholder">
+                <span></span><span></span>
               </div>
 
               <button type="submit" id="auth-submit-btn" class="btn btn-block">Sign In</button>
@@ -447,6 +452,30 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
               <p id="auth-confirm-back-row" class="auth-toggle-row">
                 <a href="#" id="auth-confirm-back">Back to sign in</a>
               </p>
+            </div>
+
+            <div id="auth-otp-panel" class="auth-confirm" hidden>
+              <p class="field-label">One-time code</p>
+              <p class="auth-subcopy">Enter the six-digit code we sent you.</p>
+              <input id="auth-otp-code" class="form-control auth-code-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*" aria-label="Six-digit verification code">
+              <p id="auth-otp-status" class="auth-confirm-status" role="status" hidden></p>
+              <div class="panel-actions panel-actions-wrap">
+                <button type="button" id="auth-otp-verify" class="btn btn-block">Verify code</button>
+                <button type="button" id="auth-otp-resend" class="btn btn-secondary btn-block">Send a new code</button>
+                <button type="button" id="auth-otp-back" class="btn btn-secondary btn-block">Back to sign in</button>
+              </div>
+            </div>
+
+            <div id="auth-two-factor-panel" class="auth-confirm" hidden>
+              <p class="field-label">Two-factor verification</p>
+              <p class="auth-subcopy">Enter a code from your authenticator app, or use a backup code.</p>
+              <input id="auth-two-factor-code" class="form-control auth-code-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*" aria-label="Six-digit authenticator code">
+              <p id="auth-two-factor-status" class="auth-confirm-status" role="status" hidden></p>
+              <div class="panel-actions panel-actions-wrap">
+                <button type="button" id="auth-two-factor-verify" class="btn btn-block">Verify and sign in</button>
+                <button type="button" id="auth-two-factor-backup" class="btn btn-secondary btn-block">Use a backup code</button>
+                <button type="button" id="auth-two-factor-back" class="btn btn-secondary btn-block">Back to sign in</button>
+              </div>
             </div>
           </section>
         </section>
@@ -575,6 +604,15 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
             <section class="card panel">
               <h2 id="workspace-view-title" class="sr-only">Billing and access</h2>
               <div id="subscription-panel"></div>
+            </section>
+            <section class="card panel auth-security-panel" aria-labelledby="auth-security-title">
+              <div class="section-head section-head-tight">
+                <div>
+                  <p class="field-label">Account security</p>
+                  <h3 id="auth-security-title">Two-factor and sessions</h3>
+                </div>
+              </div>
+              <div id="auth-security-panel"></div>
             </section>
           </section>
 
