@@ -14,14 +14,22 @@ export const authModels = {
       legacyPasswordHash: { type: 'string', fieldName: 'password_hash', defaultValue: '', input: false, returned: false },
       hasPassword: { type: 'number', fieldName: 'has_password', defaultValue: 0, input: false, returned: false },
       verificationRequired: { type: 'number', fieldName: 'email_verification_required', defaultValue: 1, input: false, returned: false },
-      verifiedAt: { type: 'date', fieldName: 'email_verified_at', required: false, input: false, returned: false }
+      verifiedAt: { type: 'date', fieldName: 'email_verified_at', required: false, input: false, returned: false },
+      role: { type: 'string', fieldName: 'auth_role', defaultValue: 'user', required: false, input: false },
+      banned: { type: 'boolean', fieldName: 'auth_banned', defaultValue: false, required: false, input: false },
+      banReason: { type: 'string', fieldName: 'auth_ban_reason', required: false, input: false },
+      banExpires: { type: 'date', fieldName: 'auth_ban_expires', required: false, input: false },
+      twoFactorEnabled: { type: 'boolean', fieldName: 'auth_two_factor_enabled', defaultValue: false, required: false, input: false }
     }
   },
   session: {
     modelName: 'auth_sessions',
     fields: { userId: 'user_id', expiresAt: 'expires_at', createdAt: 'created_at',
       updatedAt: 'updated_at', ipAddress: 'ip_address', userAgent: 'user_agent' },
-    additionalFields: { csrfSecret: { type: 'string', fieldName: 'csrf_secret', required: true, input: false, returned: false } }
+    additionalFields: {
+      csrfSecret: { type: 'string', fieldName: 'csrf_secret', required: true, input: false, returned: false },
+      impersonatedBy: { type: 'string', fieldName: 'impersonated_by', required: false, input: false }
+    }
   },
   account: {
     modelName: 'auth_accounts',
@@ -40,8 +48,14 @@ export const authModels = {
 export function createAuthSchema(connection) {
   const columns = new Set(connection.prepare('PRAGMA table_info(users)').all().map(c => c.name));
   for (const definition of ['auth_name TEXT', 'auth_email TEXT',
-    'auth_email_verified INTEGER NOT NULL DEFAULT 0', 'auth_image TEXT', 'auth_updated_at TEXT']) {
+    'auth_email_verified INTEGER NOT NULL DEFAULT 0', 'auth_image TEXT', 'auth_updated_at TEXT',
+    "auth_role TEXT DEFAULT 'user'", 'auth_banned INTEGER NOT NULL DEFAULT 0', 'auth_ban_reason TEXT',
+    'auth_ban_expires TEXT', 'auth_two_factor_enabled INTEGER NOT NULL DEFAULT 0']) {
     if (!columns.has(definition.split(' ')[0])) connection.exec(`ALTER TABLE users ADD COLUMN ${definition}`);
+  }
+  const sessionColumns = new Set(connection.prepare('PRAGMA table_info(auth_sessions)').all().map(c => c.name));
+  if (sessionColumns.size && !sessionColumns.has('impersonated_by')) {
+    connection.exec('ALTER TABLE auth_sessions ADD COLUMN impersonated_by TEXT');
   }
   connection.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_auth_email ON users(auth_email);
@@ -62,9 +76,17 @@ export function createAuthSchema(connection) {
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       csrf_secret TEXT NOT NULL, expires_at TEXT NOT NULL,
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-      ip_address TEXT, user_agent TEXT
+      ip_address TEXT, user_agent TEXT, impersonated_by TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
+    CREATE TABLE IF NOT EXISTS auth_two_factor (
+      id TEXT PRIMARY KEY, secret TEXT NOT NULL, backup_codes TEXT NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      verified INTEGER NOT NULL DEFAULT 0,
+      failed_verification_count INTEGER NOT NULL DEFAULT 0,
+      locked_until TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_auth_two_factor_user ON auth_two_factor(user_id);
     CREATE TABLE IF NOT EXISTS auth_verifications (
       id TEXT PRIMARY KEY, identifier TEXT NOT NULL, value TEXT NOT NULL,
       expires_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL

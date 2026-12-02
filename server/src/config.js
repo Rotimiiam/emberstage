@@ -56,6 +56,13 @@ export const config = {
   get AUTH_FACEBOOK_CLIENT_SECRET() { return process.env.AUTH_FACEBOOK_CLIENT_SECRET || null; },
   get AUTH_TWITCH_CLIENT_ID() { return process.env.AUTH_TWITCH_CLIENT_ID || null; },
   get AUTH_TWITCH_CLIENT_SECRET() { return process.env.AUTH_TWITCH_CLIENT_SECRET || null; },
+  get AUTH_HIBP_ENABLED() {
+    if (process.env.AUTH_HIBP_ENABLED === 'true') return true;
+    if (process.env.AUTH_HIBP_ENABLED === 'false') return false;
+    return process.env.NODE_ENV === 'production';
+  },
+  get TURNSTILE_SITE_KEY() { return process.env.TURNSTILE_SITE_KEY || null; },
+  get TURNSTILE_SECRET_KEY() { return process.env.TURNSTILE_SECRET_KEY || null; },
 
   // Legacy Google configuration (not used for account sign-in).
   get GOOGLE_CLIENT_ID() { return process.env.GOOGLE_CLIENT_ID || null; },

@@ -24,7 +24,7 @@ export function verificationAvailable() {
 // Default SDK credential resolution supports the scoped EC2 instance profile.
 // Lazy construction prevents any credential lookup until an admitted send.
 export const mailer = {
-  async send({ to, link }) {
+  async send({ to, link, subject, text }) {
     if (!verificationAvailable()) throw new Error('VERIFICATION_EMAIL_UNAVAILABLE');
     const controller = new AbortController();
     let timer;
@@ -44,8 +44,8 @@ export const mailer = {
         FromEmailAddress: normalizeEmail(config.SES_FROM_EMAIL),
         Destination: { ToAddresses: [to] },
         Content: { Simple: {
-          Subject: { Data: 'Confirm your Emberstage email', Charset: 'UTF-8' },
-          Body: { Text: { Data: `Sign in to your Emberstage account, then confirm your email:\n\n${link}\n\nThis link expires in 24 hours. If you did not create this account, ignore this email.`, Charset: 'UTF-8' } }
+          Subject: { Data: subject || 'Confirm your Emberstage email', Charset: 'UTF-8' },
+          Body: { Text: { Data: text || `Sign in to your Emberstage account, then confirm your email:\n\n${link}\n\nThis link expires in 24 hours. If you did not create this account, ignore this email.`, Charset: 'UTF-8' } }
         } }
       }), { abortSignal: controller.signal }), timeout]);
     } catch {

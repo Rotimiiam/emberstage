@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { betterAuth } from 'better-auth';
 import { verifyPassword } from 'better-auth/crypto';
-import { genericOAuth } from 'better-auth/plugins';
+import { genericOAuth, admin, twoFactor, magicLink, emailOTP, multiSession, haveIBeenPwned, captcha } from 'better-auth/plugins';
 import { getOAuthState, getSessionFromCtx } from 'better-auth/api';
 import { betterFetch } from '@better-fetch/fetch';
 import { decodeJwt, createRemoteJWKSet, customFetch } from 'jose';
@@ -10,7 +10,7 @@ import { createProviderTransport } from './provider-transport.js';
 import { config } from './config.js';
 import { authModels, assertAuthReady, LEGACY_PASSWORD_PREFIX } from './auth-schema.js';
 import { createProvisionedAuthDatabase } from './auth-database.js';
-import { normalizeEmail } from './ses-mailer.js';
+import { normalizeEmail, mailer, verificationAvailable } from './ses-mailer.js';
 
 const scrypt = promisify(crypto.scrypt);
 const providers = ['google', 'facebook', 'twitch'];
@@ -59,11 +59,21 @@ function authOrigin(settings) {
 }
 
 export function accountAuthConfig(settings = config) {
-  return Object.fromEntries(providers.map(provider => [provider, {
+  const result = Object.fromEntries(providers.map(provider => [provider, {
     enabled: !!providerSettings(provider, settings),
     startUrl: `/api/auth/${provider}/start`,
     signupUrl: `/api/auth/${provider}/start?intent=signup`,
   }]));
+  result.features = {
+    twoFactor: true,
+    magicLink: verificationAvailable(),
+    emailOtp: verificationAvailable(),
+    multiSession: true,
+    haveIBeenPwned: Boolean(settings.AUTH_HIBP_ENABLED),
+    captcha: Boolean(settings.TURNSTILE_SITE_KEY && settings.TURNSTILE_SECRET_KEY),
+    turnstileSiteKey: settings.TURNSTILE_SITE_KEY || null,
+  };
+  return result;
 }
 
 export function googleProfilePolicy(profile) {
@@ -133,7 +143,7 @@ export function facebookUserInfo(clientId, clientSecret, version = 'v25.0', fetc
 }
 
 export function createAccountAuthOptions({ database, schemaOptions = authModels, settings = config, databaseHooks = {},
-  passwordHash, transactionalProvisioning = false, policyConnection, providerTransport }) {
+  passwordHash, transactionalProvisioning = false, policyConnection, providerTransport, sendEmail = mailer.send }) {
   const origin = authOrigin(settings);
   const google = providerSettings('google', settings);
   const facebook = providerSettings('facebook', settings);
@@ -220,20 +230,63 @@ export function createAccountAuthOptions({ database, schemaOptions = authModels,
       `${model === 'user' ? 'u_' : 'a_'}${crypto.randomBytes(24).toString('hex')}` },
       cookies: { session_token: { name: 'session_id', attributes: { httpOnly: true, sameSite: 'lax', path: '/' } } } },
     socialProviders: {},
-    plugins: genericProviders.length ? [genericOAuth({ config: genericProviders }), {
-      id: 'emberstage-provider-verification',
-      init(context) {
-        if (!google) return;
-        // Mutate the SAME object captured by genericOAuth's maintained closures.
-        const provider = context.socialProviders.find(item => item.id === 'google');
-        if (!provider) throw new Error('AUTH_CONFIGURATION_REQUIRED');
-        provider.idToken = { jwks: createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'),
-          { timeoutDuration: 15_000, [customFetch]: transport.fetch }),
-          issuer: ['https://accounts.google.com', 'accounts.google.com'], audience: google.clientId,
-          algorithms: ['RS256'], maxTokenAge: '1h' };
-        provider.requiresIdTokenNonce = true;
-      },
-    }] : [],
+    plugins: [
+      ...(genericProviders.length ? [genericOAuth({ config: genericProviders }), {
+        id: 'emberstage-provider-verification',
+        init(context) {
+          if (!google) return;
+          // Mutate the SAME object captured by genericOAuth's maintained closures.
+          const provider = context.socialProviders.find(item => item.id === 'google');
+          if (!provider) throw new Error('AUTH_CONFIGURATION_REQUIRED');
+          provider.idToken = { jwks: createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'),
+            { timeoutDuration: 15_000, [customFetch]: transport.fetch }),
+            issuer: ['https://accounts.google.com', 'accounts.google.com'], audience: google.clientId,
+            algorithms: ['RS256'], maxTokenAge: '1h' };
+          provider.requiresIdTokenNonce = true;
+        },
+      }] : []),
+      admin({ defaultRole: 'user', adminRoles: ['admin'] }),
+      twoFactor({
+        issuer: 'Emberstage',
+        schema: {
+          twoFactor: {
+            modelName: 'auth_two_factor',
+            fields: {
+              userId: 'user_id',
+              backupCodes: 'backup_codes',
+              failedVerificationCount: 'failed_verification_count',
+              lockedUntil: 'locked_until'
+            }
+          }
+        }
+      }),
+      magicLink({
+        sendMagicLink: async ({ email, url }) => {
+          if (!verificationAvailable()) throw new Error('VERIFICATION_EMAIL_UNAVAILABLE');
+          await sendEmail({
+            to: email,
+            link: url,
+            subject: 'Sign in to Emberstage',
+            text: `Sign in to your Emberstage account:\n\n${url}\n\nThis link expires shortly. If you did not request this, ignore this email.`
+          });
+        }
+      }),
+      emailOTP({
+        sendVerificationOTP: async ({ email, otp, type }) => {
+          if (!verificationAvailable()) throw new Error('VERIFICATION_EMAIL_UNAVAILABLE');
+          await sendEmail({
+            to: email,
+            link: `${origin}/app#otp=${encodeURIComponent(otp)}`,
+            subject: 'Your Emberstage verification code',
+            text: `Your Emberstage verification code (${type}): ${otp}\n\nIf you did not request this, ignore this email.`
+          });
+        }
+      }),
+      multiSession({ maximumSessions: 5 }),
+      ...(settings.AUTH_HIBP_ENABLED ? [haveIBeenPwned()] : []),
+      ...(settings.TURNSTILE_SECRET_KEY && settings.TURNSTILE_SITE_KEY
+        ? [captcha({ provider: 'cloudflare-turnstile', secretKey: settings.TURNSTILE_SECRET_KEY })] : []),
+    ],
     experimental: { instrumentation: { enabled: false } },
     databaseHooks: { ...databaseHooks,
       user: { ...databaseHooks.user,
@@ -405,6 +458,73 @@ export function installAccountAuth({ addRoute, json, readBody, getRuntime, datab
     });
   }
   addRoute('GET', '/api/auth/failure', (req, res) => redirect(res, '/app?error=AUTH_PROVIDER_FAILED'), null, false);
+
+  async function forwardPluginJson(req, res, baPath, { method = 'POST', setSessionCookies = false, requireAdmin = false } = {}) {
+    if (!originOf(settings)) return error(res, 503);
+    if (method === 'POST' && !originAllowed(req, true)) return json(res, { error: 'AUTH_REQUEST_DENIED' }, 403);
+    if (!admit(req)) return json(res, { error: 'AUTH_RATE_LIMITED' }, 429);
+    if (requireAdmin && (req.authContext?.user?.auth_role ?? req.authContext?.user?.role) !== 'admin') return json(res, { error: 'Forbidden' }, 403);
+    try {
+      const body = method === 'POST' ? JSON.parse(await readBody(req) || '{}') : undefined;
+      const response = await getRuntime().call(req, baPath, body);
+      if (!response.ok) return error(res, response.status >= 500 ? 503 : response.status);
+      const cookies = [...response.headers.getSetCookie()];
+      if (setSessionCookies) {
+        const context = await resultSession(getRuntime(), req, response);
+        if (context?.session?.csrf_secret) cookies.push(csrfCookie(context.session.csrf_secret, settings));
+      }
+      if (cookies.length) res.setHeader('Set-Cookie', cookies);
+      const data = await response.json().catch(() => ({ success: true }));
+      return json(res, data ?? { success: true }, response.status);
+    } catch (caught) { return error(res, caught instanceof SyntaxError ? 400 : 503); }
+  }
+
+  // Two-Factor (TOTP + backup codes)
+  for (const [route, baPath, setCookies] of [
+    ['/api/auth/two-factor/enable', '/two-factor/enable', false],
+    ['/api/auth/two-factor/disable', '/two-factor/disable', false],
+    ['/api/auth/two-factor/generate-backup-codes', '/two-factor/generate-backup-codes', false],
+  ]) {
+    addRoute('POST', route, (req, res) => forwardPluginJson(req, res, baPath, { setSessionCookies: setCookies }), null, true);
+  }
+  for (const [route, baPath] of [
+    ['/api/auth/two-factor/verify-totp', '/two-factor/verify-totp'],
+    ['/api/auth/two-factor/verify-backup-code', '/two-factor/verify-backup-code'],
+  ]) {
+    addRoute('POST', route, (req, res) => forwardPluginJson(req, res, baPath, { setSessionCookies: true }), null, false);
+  }
+
+  // Magic Link & Email OTP (uses SES mailer)
+  addRoute('POST', '/api/auth/magic-link/send', (req, res) => forwardPluginJson(req, res, '/sign-in/magic-link'), null, false);
+  addRoute('GET', '/api/auth/magic-link/verify', async (req, res) => {
+    if (!originOf(settings)) return redirect(res, '/app?error=AUTH_PROVIDER_FAILED');
+    if (!originAllowed(req, false) || !admit(req)) return redirect(res, '/app?error=AUTH_PROVIDER_FAILED');
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      const token = url.searchParams.get('token');
+      if (!token) return redirect(res, '/app?error=AUTH_PROVIDER_FAILED');
+      const response = await getRuntime().call(req, `/magic-link/verify?token=${encodeURIComponent(token)}`);
+      if (response.status >= 400) return redirect(res, '/app?error=AUTH_PROVIDER_FAILED');
+      const cookies = [...response.headers.getSetCookie()];
+      const context = await resultSession(getRuntime(), req, response);
+      if (context?.session?.csrf_secret) cookies.push(csrfCookie(context.session.csrf_secret, settings));
+      return redirect(res, '/app', cookies);
+    } catch { return redirect(res, '/app?error=AUTH_PROVIDER_FAILED'); }
+  }, null, false);
+
+  addRoute('POST', '/api/auth/email-otp/send', (req, res) => forwardPluginJson(req, res, '/email-otp/send-verification-otp'), null, false);
+  addRoute('POST', '/api/auth/email-otp/verify', (req, res) => forwardPluginJson(req, res, '/sign-in/email-otp', { setSessionCookies: true }), null, false);
+
+  // Multi-Session
+  addRoute('GET', '/api/auth/multi-session/list', (req, res) => forwardPluginJson(req, res, '/multi-session/list-device-sessions', { method: 'GET' }), null, true);
+  addRoute('POST', '/api/auth/multi-session/set-active', (req, res) => forwardPluginJson(req, res, '/multi-session/set-active', { setSessionCookies: true }), null, true);
+  addRoute('POST', '/api/auth/multi-session/revoke', (req, res) => forwardPluginJson(req, res, '/multi-session/revoke'), null, true);
+
+  // Admin
+  addRoute('GET', '/api/auth/admin/users', (req, res) => forwardPluginJson(req, res, '/admin/list-users', { method: 'GET', requireAdmin: true }), null, true);
+  addRoute('POST', '/api/auth/admin/ban', (req, res) => forwardPluginJson(req, res, '/admin/ban-user', { requireAdmin: true }), null, true);
+  addRoute('POST', '/api/auth/admin/unban', (req, res) => forwardPluginJson(req, res, '/admin/unban-user', { requireAdmin: true }), null, true);
+  addRoute('POST', '/api/auth/admin/set-role', (req, res) => forwardPluginJson(req, res, '/admin/set-role', { requireAdmin: true }), null, true);
 }
 
 export function requestHeaders(req) {
