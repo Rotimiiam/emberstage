@@ -184,14 +184,14 @@ def replace_current(root, target, label, expected):
     require(current.is_symlink() and os.readlink(current) == 'releases/' + target)
 
 
-def manifest(data):
+def manifest(data, expected_entries):
     result = {}
     for line in data.decode('utf-8').splitlines():
         h, name = line.split('  ', 1)
         relative_name(name)
         require(HEX.fullmatch(h) and name not in result and name != 'SHA256SUMS')
         result[name] = h
-    require(len(result) == 41)
+    require(len(result) == expected_entries)
     return result
 
 
@@ -207,7 +207,7 @@ def load_old(path):
     require(raw_sums.stat().st_size < MAX_FILE)
     sums_bytes = raw_sums.read_bytes()
     require(digest(sums_bytes) == BASE_MANIFEST_SHA256)
-    expected = manifest(sums_bytes)
+    expected = manifest(sums_bytes, 40)
     actual = {str(p.relative_to(path)) for p in path.rglob('*')
               if p.is_file() and not str(p.relative_to(path)).startswith('server/node_modules/')}
     require(actual == set(expected) | {'SHA256SUMS'})
@@ -304,6 +304,12 @@ def runtime_overlay(data, dsn):
     return data
 
 
+def failure_phase(mutated, recovery_ok):
+    if not mutated:
+        return 'failed_before_live_mutation_artifacts_retained'
+    return 'rolled_back_old_code_env_live_db_retained' if recovery_ok else 'rollback_incomplete_reconcile_required'
+
+
 def protected():
     result = {name: file_metadata(name) for name in PROTECTED}
     require(all(item['uid'] == 0 and not item['mode'] & 0o022 for item in result.values()))
@@ -387,7 +393,10 @@ def stage_tree(path, content):
 def db_check(path):
     p = safe(path)
     s = p.stat()
-    require(p.is_file() and p.stat().st_uid == os.geteuid() and not p.stat().st_mode & 0o002)
+    require(p.is_file() and not s.st_mode & 0o002 and s.st_nlink == 1)
+    for wal in (Path(str(p) + '-wal'), Path(str(p) + '-shm')):
+        if wal.exists():
+            require(wal.is_file() and stat.S_IMODE(wal.stat().st_mode) & 0o002 == 0)
     conn = sqlite3.connect(f'file:{p}?mode=ro', uri=True)
     try:
         require(conn.execute('PRAGMA integrity_check').fetchone() == ('ok',))
@@ -512,18 +521,16 @@ def execute(payload_file, payload_sha):
 
     tx_dir = RETENTION / payload_sha
     require(not tx_dir.exists())
-    tx_dir.mkdir(mode=0o700)
-    fsync_dir(RETENTION)
 
     env_meta = file_metadata(ENV)
     old_env = safe(ENV).read_bytes()
     new_env = runtime_overlay(old_env, dsn)
-    write_new(tx_dir / 'runtime.env.old', old_env, 0o600)
-    write_new(tx_dir / 'runtime.env.new', new_env, 0o600)
     prot_before = protected()
     db_before = db_check(DATABASE)
     require([db_before['dev'], db_before['ino']] == DB_IDENTITY)
 
+    tx_dir.mkdir(mode=0o700)
+    fsync_dir(RETENTION)
     journal_path = tx_dir / 'journal.json'
     journal = {
         'phase': 'rollback_armed_before_any_live_mutation',
@@ -535,6 +542,8 @@ def execute(payload_file, payload_sha):
         'protected_before': prot_before,
     }
     write_journal(journal_path, journal)
+    write_new(tx_dir / 'runtime.env.old', old_env, 0o600)
+    write_new(tx_dir / 'runtime.env.new', new_env, 0o600)
 
     mutated = False
     try:
@@ -546,8 +555,8 @@ def execute(payload_file, payload_sha):
         journal['phase'] = 'new_code_env_current_rollback_armed'
         write_journal(journal_path, journal)
 
-        stop_service()
         mutated = True
+        stop_service()
         atomic_file(ENV, new_env, ENV.with_name(f'.runtime.env.combined.{payload_sha[:12]}'), env_meta)
         replace_current(ROOT, new_sha, f'.current.combined.{payload_sha[:12]}', OLD)
         start_service()
@@ -571,13 +580,12 @@ def execute(payload_file, payload_sha):
                 health(OLD)
                 journal['db_after'] = db_check(DATABASE)
                 recovery_ok = True
-                journal['phase'] = 'rolled_back_old_code_env_live_db_retained'
             else:
-                journal['phase'] = 'failed_before_live_mutation_artifacts_retained'
+                recovery_ok = False
         except BaseException:
-            # Never claim a clean rollback: retain an armed phase for reconciliation.
-            journal['phase'] = 'rollback_incomplete_reconcile_required'
+            pass
         finally:
+            journal['phase'] = failure_phase(mutated, recovery_ok)
             write_journal(journal_path, journal)
             raise
 
@@ -611,6 +619,7 @@ def rollback(payload_sha, new_sha):
     if os.readlink(ROOT / 'current') != 'releases/' + OLD:
         replace_current(ROOT, OLD, f'.current.rb.{payload_sha[:12]}', new_sha)
     start_service()
+    health(OLD)
     journal['phase'] = 'rolled_back_old_code_env_live_db_retained'
     write_journal(journal_path, journal)
     print(f'{PREFIX}ROLLED_BACK {OLD}')

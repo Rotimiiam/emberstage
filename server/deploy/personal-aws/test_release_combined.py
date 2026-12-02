@@ -64,12 +64,18 @@ class ReleaseCombinedTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             MOD.validate_lock(stale)
 
-    def test_manifest_requires_41_entries(self):
-        names = [f'f{i}' for i in range(41)]
-        lines = ''.join(f'{"a" * 64}  {n}\n' for n in names).encode()
-        self.assertEqual(len(MOD.manifest(lines)), 41)
+    def test_failure_phase_classification(self):
+        self.assertEqual(MOD.failure_phase(False, False), 'failed_before_live_mutation_artifacts_retained')
+        self.assertEqual(MOD.failure_phase(True, True), 'rolled_back_old_code_env_live_db_retained')
+        self.assertEqual(MOD.failure_phase(True, False), 'rollback_incomplete_reconcile_required')
+        self.assertIn('rollback_incomplete_reconcile_required', MOD.ARMED_PHASES)
+
+    def test_manifest_requires_explicit_entry_count(self):
+        lines = ''.join(f'{"a" * 64}  f{i}\n' for i in range(40)).encode()
+        self.assertEqual(len(MOD.manifest(lines, 40)), 40)
         with self.assertRaises(ValueError):
-            MOD.manifest(b''.join(lines.splitlines(keepends=True)[:-1]))
+            MOD.manifest(lines, 41)
+        self.assertEqual(len(MOD.manifest(lines + b'bb' + b'a' * 62 + b'  f40\n', 41)), 41)
 
     def test_replace_current_is_atomic_and_reversible(self):
         with tempfile.TemporaryDirectory() as tmp:
