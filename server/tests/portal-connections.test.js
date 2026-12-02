@@ -103,7 +103,9 @@ test('returning to the portal refreshes the connected badge and channel, without
   const focus = p.events.focus();
   const visible = p.events.visibilitychange();
   await Promise.all([focus, visible]);
-  assert.equal(p.requests(), 7); // Includes the server-authoritative billing summary.
+  // Includes the server-authoritative billing summary, the member roster and the
+  // pending-invitation list. Each is fetched once per load, never duplicated.
+  assert.equal(p.requests(), 9);
   assert.match(p.card(), />Connected</);
   // Destinations are rendered once in the flat list, not nested in account management.
   const channels = p.nodes.get('channels-panel').innerHTML;
@@ -111,11 +113,11 @@ test('returning to the portal refreshes the connected badge and channel, without
   assert.equal(channels.match(/<strong>Test Channel<\/strong>/g).length, 1);
   p.document.visibilityState = 'hidden';
   await p.events.visibilitychange();
-  assert.equal(p.requests(), 7);
+  assert.equal(p.requests(), 9);
   p.document.visibilityState = 'visible';
   vm.runInContext('state.user = null', p.context);
   await p.events.focus();
-  assert.equal(p.requests(), 7);
+  assert.equal(p.requests(), 9);
 });
 
 test('failed connector request closes the blank tab and re-enables the button', async () => {

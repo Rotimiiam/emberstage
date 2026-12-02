@@ -80,13 +80,13 @@ addRoute('GET', '/api/workspaces/:workspaceId', (req, res) => {
 // 7. Workspace: Members List
 addRoute('GET', '/api/workspaces/:workspaceId/members', (req, res) => {
   const members = db.queryAll(
-    `SELECT u.id, u.email, m.role FROM users u
+    `SELECT u.id, u.email, m.id AS member_id, m.role FROM users u
      INNER JOIN memberships m ON u.id = m.user_id
      WHERE m.workspace_id = ?`,
     [req.workspaceId]
   );
   return json(res, { success: true, members });
-}, ['owner', 'operator'], true);
+}, ['owner', 'operator', 'finance'], true);
 
 // 8. Workspace: Add Member (Owner Only)
 addRoute('POST', '/api/workspaces/:workspaceId/members', async (req, res) => {

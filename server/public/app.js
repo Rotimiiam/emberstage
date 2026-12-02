@@ -85,6 +85,8 @@ const state = {
   providers: {},
   providerTargets: [],
   customTargets: [],
+  workspaceMembers: [],
+  workspaceInvitations: [],
   setup: { ingestServer: '', devices: [], stream: null, destinations: [] },
   selectedDeviceId: '',
   selectedYoutubeTargetId: '',
@@ -1632,6 +1634,7 @@ function applyWorkspacePayloads(data) {
   applyWorkspaceTargets(data.targetsResult, data.customTargetsResult);
   state.billing.workspace = data.billingResult || null;
   state.billing.summaryError = '';
+  applyWorkspaceMembers(data.membersResult, data.invitationsResult);
 }
 
 function workspacePlanLabel() {
@@ -1655,18 +1658,21 @@ function paintWorkspaceHeader() {
 async function fetchWorkspaceData(options, workspaceId) {
   if (!state.activeWorkspaceId) return;
   try {
-    const [workspaceResult, setupResult, providersResult, targetsResult, customTargetsResult, billingResult] = await Promise.all([
+    const [workspaceResult, setupResult, providersResult, targetsResult, customTargetsResult, billingResult, membersResult, invitationsResult] = await Promise.all([
       apiCall('GET', `/api/workspaces/${state.activeWorkspaceId}`),
       apiCall('GET', `/api/workspaces/${state.activeWorkspaceId}/streams/setup`),
       apiCall('GET', `/api/workspaces/${state.activeWorkspaceId}/providers`),
       apiCall('GET', `/api/workspaces/${state.activeWorkspaceId}/providers/targets`),
       apiCall('GET', `/api/workspaces/${state.activeWorkspaceId}/streams/custom-targets`),
-      apiCall('GET', `/api/workspaces/${state.activeWorkspaceId}/billing`)
+      apiCall('GET', `/api/workspaces/${state.activeWorkspaceId}/billing`),
+      apiCall('GET', `/api/workspaces/${state.activeWorkspaceId}/members`).catch(() => null),
+      apiCall('GET', `/api/workspaces/${state.activeWorkspaceId}/invitations`).catch(() => null)
     ]);
 
     if (state.activeWorkspaceId !== workspaceId) return;
     if (!state.user) return;
-    applyWorkspacePayloads({ workspaceResult, setupResult, providersResult, targetsResult, customTargetsResult, billingResult });
+    applyWorkspacePayloads({ workspaceResult, setupResult, providersResult, targetsResult, customTargetsResult, billingResult,
+      membersResult, invitationsResult });
     paintWorkspaceHeader();
     reconcileSelections();
     renderApp();
@@ -2962,6 +2968,276 @@ function subscriptionCards(entitlement, limitSummary, manager) {
       </div>`;
 }
 
+const MEMBER_ROLES = ['owner', 'operator', 'finance'];
+const MEMBER_ROLE_LABELS = { owner: 'Owner', operator: 'Operator', finance: 'Finance' };
+const MEMBER_ROLE_HINTS = {
+  owner: 'Manages members, billing, devices and streams.',
+  operator: 'Manages devices and streams. Members and billing stay read-only.',
+  finance: 'Manages billing. Members and devices stay read-only.'
+};
+
+function memberRole(role) {
+  const value = String(role || '').toLowerCase();
+  return MEMBER_ROLES.includes(value) ? value : 'operator';
+}
+
+function memberRoleLabel(role) {
+  return MEMBER_ROLE_LABELS[memberRole(role)];
+}
+
+function canManageMembers() {
+  return String(state.activeWorkspaceRole || '').toLowerCase() === 'owner';
+}
+
+function workspaceMembers() {
+  return Array.isArray(state.workspaceMembers) ? state.workspaceMembers : [];
+}
+
+function workspaceInvitations() {
+  return Array.isArray(state.workspaceInvitations) ? state.workspaceInvitations : [];
+}
+
+function applyWorkspaceMembers(membersResult, invitationsResult) {
+  state.workspaceMembers = Array.isArray(membersResult?.members) ? membersResult.members : [];
+  const invitations = invitationsResult?.invitations ?? invitationsResult;
+  state.workspaceInvitations = Array.isArray(invitations) ? invitations : [];
+}
+
+function memberInitials(email) {
+  const value = String(email || '').trim();
+  return value ? value.slice(0, 2).toUpperCase() : '--';
+}
+
+function invitationExpiryCopy(invitation) {
+  const at = Date.parse(invitation.expiresAt || invitation.expires_at || '');
+  if (!Number.isFinite(at)) return 'Expiry date unavailable.';
+  const days = Math.ceil((at - Date.now()) / 86_400_000);
+  if (days <= 0) return 'Expired.';
+  return days === 1 ? 'Expires in 1 day.' : `Expires in ${days} days.`;
+}
+
+function memberRow(member) {
+  const role = memberRole(member.role);
+  const blocked = !canManageMembers() || role === 'owner';
+  return `
+    <div class="member-row">
+      <span class="member-avatar" aria-hidden="true">${escapeHtml(memberInitials(member.email))}</span>
+      <span class="member-identity">
+        <strong>${escapeHtml(member.email || 'Member')}</strong>
+        <span class="role-chip role-${role}">${memberRoleLabel(role)}</span>
+        ${role === 'owner' ? '<span class="member-meta">The workspace owner cannot be removed.</span>' : ''}
+      </span>
+      <span class="member-actions">
+        <button class="btn btn-secondary btn-small" type="button" data-action="member-change-role" data-member-id="${escapeHtml(member.member_id || '')}" ${blocked ? 'disabled' : ''}>Change role</button>
+        <button class="btn btn-secondary btn-small" type="button" data-action="member-remove" data-member-id="${escapeHtml(member.member_id || '')}" ${blocked ? 'disabled' : ''}>Remove</button>
+      </span>
+    </div>`;
+}
+
+function invitationRow(invitation) {
+  const role = memberRole(invitation.role);
+  return `
+    <div class="member-row">
+      <span class="member-avatar" aria-hidden="true">@</span>
+      <span class="member-identity">
+        <strong>${escapeHtml(invitation.email || '')}</strong>
+        <span class="role-chip role-${role}">${memberRoleLabel(role)}</span>
+        <span class="member-meta">${escapeHtml(invitationExpiryCopy(invitation))}</span>
+      </span>
+      <span class="member-actions">
+        <button class="btn btn-secondary btn-small" type="button" data-action="invitation-cancel" data-invitation-id="${escapeHtml(invitation.id || '')}" ${canManageMembers() ? '' : 'disabled'}>Cancel invitation</button>
+      </span>
+    </div>`;
+}
+
+function renderMembersPanel() {
+  const host = document.getElementById('members-panel');
+  if (!host) return;
+  const members = workspaceMembers();
+  const invitations = workspaceInvitations();
+  const manage = canManageMembers();
+  host.innerHTML = `
+    <div class="panel-stack members-stack">
+      <div class="section-head section-head-tight">
+        <div>
+          <p class="field-label">Workspace</p>
+          <h3 id="members-panel-title">Members</h3>
+          <p class="section-copy">People who can access this workspace. Roles control what each person can change.</p>
+        </div>
+        <button class="btn" type="button" data-action="invite-member" ${manage ? '' : 'disabled'}>Invite member</button>
+      </div>
+      ${renderStatus('members')}
+      <p class="member-rule">Owners manage members and billing. Operators manage devices and streams. Finance manages billing only.</p>
+      <div class="member-list">
+        <div class="member-list-head"><span>Active members</span><span>${members.length}</span></div>
+        ${members.length ? members.map(memberRow).join('') : '<p class="section-copy">No members yet.</p>'}
+      </div>
+      <div class="member-list">
+        <div class="member-list-head"><span>Pending invitations</span><span>${invitations.length}</span></div>
+        ${invitations.length ? invitations.map(invitationRow).join('') : '<p class="section-copy">No pending invitations.</p>'}
+      </div>
+    </div>`;
+}
+
+function openInviteMemberModal() {
+  if (!canManageMembers()) return;
+  openPortalFormModal('Invite a member', 'Workspace access', `
+    <p class="section-copy">They will receive an email invitation. The invitation expires after seven days.</p>
+    <label class="field-label" for="invite-email">Email address</label>
+    <input class="input" id="invite-email" type="email" autocomplete="off" placeholder="name@example.invalid">
+    <label class="field-label" for="invite-role">Workspace role</label>
+    <select class="input" id="invite-role">
+      <option value="operator" selected>Operator</option>
+      <option value="finance">Finance</option>
+      <option value="owner">Owner</option>
+    </select>
+    <p class="member-rule" id="invite-role-hint">${escapeHtml(MEMBER_ROLE_HINTS.operator)}</p>
+    <div class="panel-actions panel-actions-wrap">
+      <button class="btn btn-secondary" type="button" data-modal-action="cancel">Cancel</button>
+      <button class="btn" type="button" data-modal-action="invite-submit">Send invitation</button>
+    </div>
+  `, '#invite-email');
+}
+
+function openMemberRoleModal(button) {
+  const memberId = button.dataset.memberId;
+  const row = workspaceMembers().find((member) => member.member_id === memberId);
+  if (!row || !canManageMembers()) return;
+  const options = MEMBER_ROLES.filter((role) => role !== 'owner')
+    .map((role) => `<option value="${role}" ${memberRole(row.role) === role ? 'selected' : ''}>${MEMBER_ROLE_LABELS[role]}</option>`)
+    .join('');
+  openPortalFormModal('Change role', 'Workspace access', `
+    <p class="section-copy">${escapeHtml(row.email || 'Member')}</p>
+    <label class="field-label" for="member-role">Workspace role</label>
+    <select class="input" id="member-role">${options}</select>
+    <p class="member-rule">${escapeHtml(MEMBER_ROLE_HINTS.operator)}</p>
+    <div class="panel-actions panel-actions-wrap">
+      <button class="btn btn-secondary" type="button" data-modal-action="cancel">Cancel</button>
+      <button class="btn" type="button" data-modal-action="member-role-submit" data-member-id="${escapeHtml(memberId)}">Save role</button>
+    </div>
+  `, '#member-role');
+}
+
+function confirmMemberRemoval(button) {
+  const memberId = button.dataset.memberId;
+  const row = workspaceMembers().find((member) => member.member_id === memberId);
+  if (!row || !canManageMembers()) return;
+  openPortalFormModal('Remove member', 'Workspace access', `
+    <p class="section-copy">${escapeHtml(row.email || 'Member')} will lose access to this workspace. Their account is not deleted.</p>
+    <div class="panel-actions panel-actions-wrap">
+      <button class="btn btn-secondary" type="button" data-modal-action="cancel">Cancel</button>
+      <button class="btn" type="button" data-modal-action="member-remove-confirm" data-member-id="${escapeHtml(memberId)}">Remove member</button>
+    </div>
+  `, '[data-modal-action="member-remove-confirm"]');
+}
+
+async function submitInviteMember() {
+  const email = String(document.getElementById('invite-email')?.value || '').trim();
+  const role = memberRole(document.getElementById('invite-role')?.value);
+  if (!email) { setStatus('members', 'error', 'Enter an email address.'); renderMembersPanel(); return; }
+  try {
+    await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/invitations`, { email, role });
+    closeModal(false);
+    setStatus('members', 'success', 'Invitation sent.');
+    await fetchWorkspaceData({ silent: true }, state.activeWorkspaceId);
+  } catch (error) {
+    closeModal(false);
+    setStatus('members', 'error', apiErrorMessage(error));
+    renderMembersPanel();
+  }
+}
+
+async function submitMemberRole(button) {
+  const memberId = button.dataset.memberId;
+  const role = memberRole(document.getElementById('member-role')?.value);
+  try {
+    await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/members/${encodeURIComponent(memberId)}/role`, { role });
+    closeModal(false);
+    setStatus('members', 'success', 'Role updated.');
+    await fetchWorkspaceData({ silent: true }, state.activeWorkspaceId);
+  } catch (error) {
+    closeModal(false);
+    setStatus('members', 'error', apiErrorMessage(error));
+    renderMembersPanel();
+  }
+}
+
+async function confirmMemberRemove(button) {
+  const memberId = button.dataset.memberId;
+  try {
+    await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/members/${encodeURIComponent(memberId)}/remove`, {});
+    closeModal(false);
+    setStatus('members', 'success', 'Member removed.');
+    await fetchWorkspaceData({ silent: true }, state.activeWorkspaceId);
+  } catch (error) {
+    closeModal(false);
+    setStatus('members', 'error', apiErrorMessage(error));
+    renderMembersPanel();
+  }
+}
+
+async function cancelInvitation(button) {
+  const invitationId = button.dataset.invitationId;
+  if (!invitationId) return;
+  try {
+    await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/invitations/${encodeURIComponent(invitationId)}/cancel`, {});
+    setStatus('members', 'success', 'Invitation cancelled.');
+    await fetchWorkspaceData({ silent: true }, state.activeWorkspaceId);
+  } catch (error) {
+    setStatus('members', 'error', apiErrorMessage(error));
+    renderMembersPanel();
+  }
+}
+
+function pendingInvitationId() {
+  const match = /^#invite=([0-9a-zA-Z_-]{1,128})$/.exec(window.location.hash || '');
+  return match ? match[1] : '';
+}
+
+function clearInvitationHash() {
+  history.replaceState(null, '', window.location.pathname + (window.location.search || '') + '#workspace');
+}
+
+function renderInvitationPanel() {
+  const host = document.getElementById('invitation-accept-panel');
+  if (!host) return;
+  const invitationId = pendingInvitationId();
+  if (!invitationId || !state.user) { host.hidden = true; host.innerHTML = ''; return; }
+  host.hidden = false;
+  host.innerHTML = `
+    <div class="invitation-card">
+      <p class="field-label">Invitation</p>
+      <h3>Join this workspace</h3>
+      <p class="section-copy">An invitation link was used. Accepting adds this workspace to your account. You can leave at any time.</p>
+      <p class="member-rule">Invitations can only be accepted by the address they were sent to.</p>
+      <div class="panel-actions panel-actions-wrap">
+        <button class="btn" type="button" data-action="invitation-accept" data-invitation-id="${escapeHtml(invitationId)}">Accept invitation</button>
+        <button class="btn btn-secondary" type="button" data-action="invitation-decline">Decline</button>
+      </div>
+    </div>`;
+}
+
+async function acceptPendingInvitation(button) {
+  const invitationId = button?.dataset?.invitationId || pendingInvitationId();
+  if (!invitationId || !state.user) return;
+  try {
+    await apiCall('POST', `/api/auth/invitations/${encodeURIComponent(invitationId)}/accept`, {});
+    clearInvitationHash();
+    setStatus('members', 'success', 'Invitation accepted.');
+    await fetchWorkspaceData({ silent: true }, state.activeWorkspaceId);
+    renderInvitationPanel();
+    setActiveView('workspace');
+  } catch (error) {
+    setStatus('members', 'error', apiErrorMessage(error));
+    renderMembersPanel();
+  }
+}
+
+function declinePendingInvitation() {
+  clearInvitationHash();
+  renderInvitationPanel();
+}
+
 function renderSubscriptionPanel() {
   const ws = state.activeWorkspace;
   if (!ws) return;
@@ -3001,6 +3277,8 @@ function renderSubscriptionPanel() {
 
 function renderApp() {
   renderCommandStage();
+  renderInvitationPanel();
+  renderMembersPanel();
   renderEncoderPanel();
   renderChannelsPanel();
   renderYouTubeStudio();
@@ -4433,6 +4711,10 @@ const SUBMIT_HANDLERS = {
 };
 
 const CLICK_HANDLERS = {
+  'invite-member': () => openInviteMemberModal(),
+  'member-change-role': (b) => openMemberRoleModal(b),
+  'member-remove': (b) => confirmMemberRemoval(b),
+  'invitation-decline': () => declinePendingInvitation(),
   'copy-ingest-server': () => copyText(state.setup.ingestServer, 'RTMP URL copied.', 'encoder'),
   'toggle-new-key-visibility': () => {
     if (!state.ingestCredentials) return;
@@ -4503,6 +4785,8 @@ async function handleSelectYoutubeTargetButton(button) {
 }
 
 const CLICK_ASYNC_HANDLERS = {
+  'invitation-cancel': cancelInvitation,
+  'invitation-accept': acceptPendingInvitation,
   'modal-yt-mode': handleModalYtMode,
   'modal-refresh-broadcasts': handleModalRefreshBroadcasts,
   'select-youtube-target': handleSelectYoutubeTargetButton
@@ -4760,7 +5044,10 @@ function handleModalBackdropClick(event) {
 
 const MODAL_ACTION_HANDLERS = {
   confirm: () => closeModal(true),
-  cancel: () => closeModal(false)
+  cancel: () => closeModal(false),
+  'invite-submit': () => submitInviteMember(),
+  'member-role-submit': (button) => submitMemberRole(button),
+  'member-remove-confirm': (button) => confirmMemberRemove(button)
 };
 
 async function handleDocumentClick(event) {
@@ -4772,7 +5059,7 @@ async function handleDocumentClick(event) {
   }
   const modalAction = MODAL_ACTION_HANDLERS[button.dataset.modalAction];
   if (modalAction) {
-    modalAction();
+    await modalAction(button);
     return;
   }
   const action = button.dataset.action;

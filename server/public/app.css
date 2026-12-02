@@ -3267,3 +3267,54 @@ body:has(#portal-loading:not([hidden])) .portal-backdrop {
   display: grid;
   gap: 10px;
 }
+
+/* Workspace members and invitations */
+.members-stack { gap: 16px; }
+.member-rule {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-panel-soft);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.member-list { display: grid; gap: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.member-list-head {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 10px 14px; background: var(--bg-panel-soft);
+  border-bottom: 1px solid var(--line);
+  font-family: var(--mono-font); font-size: 11px; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--text-subtle);
+}
+.member-row {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 12px 14px; border-bottom: 1px solid var(--line); background: var(--bg-panel);
+}
+.member-row:last-child { border-bottom: 0; }
+.member-avatar {
+  flex: 0 0 auto; width: 34px; height: 34px; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--bg-elevated); color: var(--text-muted);
+  font-family: var(--mono-font); font-size: 11px; letter-spacing: 0.04em;
+}
+.member-identity { flex: 1 1 220px; min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.member-identity strong { font-size: 13.5px; font-weight: 600; word-break: break-word; }
+.member-meta { flex-basis: 100%; font-size: 12px; color: var(--text-muted); }
+.role-chip {
+  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--bg-panel-soft);
+  font-family: var(--mono-font); font-size: 10.5px; letter-spacing: 0.05em; text-transform: uppercase;
+  color: var(--text-muted);
+}
+.role-chip.role-owner { border-color: var(--line-strong); background: var(--gold-soft); color: var(--gold); }
+.role-chip.role-finance { border-color: var(--line); background: var(--blue-soft); color: var(--blue); }
+.member-actions { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+.btn-small { min-height: 34px; padding: 6px 12px; font-size: 12.5px; }
+.invitation-card { display: grid; gap: 10px; }
+.invitation-card h3 { margin: 0; font-family: var(--display-font); font-size: 18px; }
+@media (max-width: 720px) {
+  .member-actions { margin-left: 0; width: 100%; }
+  .member-actions .btn { flex: 1 1 auto; }
+}
