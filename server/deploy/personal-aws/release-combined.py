@@ -47,8 +47,8 @@ CHANGED_FILES = {'server/public/app.css', 'server/public/app.html', 'server/publ
                  'server/src/db.js', 'server/src/nango-client.js', 'server/src/server.js',
                  'server/src/ses-mailer.js'}
 ALLOWED = NEW_FILES | CHANGED_FILES
-FROZEN_DEPENDENCIES = {'server/package.json': '2488035c12261f0b1f2aa36ad9bc4fa7e07b2883dae27714691aca00fb14fff0',
-                       'server/package-lock.json': '01b4e389f2e8a70d4a7a4ef3445e7c8912ac7d05a4b0792ec11cb1e424d5aedb'}
+FROZEN_DEPENDENCIES = {'server/package.json': '87b6ebc3dc21eba1384a7ba983b7c73d01701bd41f561bbfe0fc7d74f4b4fea1',
+                       'server/package-lock.json': '6782dde2a0a7900cff28a00c1422b888708d976d5168f653bccfc05aac270543'}
 PROTECTED = ['/etc/nginx/nginx.conf', '/etc/nginx/emberstage-tls.conf',
              '/etc/systemd/system/emberstage.service',
              '/etc/systemd/system/emberstage.service.d/ses.conf',
@@ -60,7 +60,8 @@ MAX_TOTAL = 128 * 1024 * 1024
 PREFIX = 'EMBERSTAGE_COMBINED_RELEASE_'
 ARMED_PHASES = {'rollback_armed_before_any_live_mutation',
                 'new_code_env_current_rollback_armed',
-                'prepared_cutover_verify_required_rollback_armed'}
+                'prepared_cutover_verify_required_rollback_armed',
+                'rollback_incomplete_reconcile_required'}
 TERMINAL_PHASES = {'finalized_after_explicit_parent_verify',
                    'rolled_back_old_code_env_live_db_retained',
                    'failed_before_live_mutation_artifacts_retained'}
@@ -386,7 +387,7 @@ def stage_tree(path, content):
 def db_check(path):
     p = safe(path)
     s = p.stat()
-    require(p.is_file() and s.st_uid == 0 or s.st_mode & 0o002 == 0)
+    require(p.is_file() and p.stat().st_uid == os.geteuid() and not p.stat().st_mode & 0o002)
     conn = sqlite3.connect(f'file:{p}?mode=ro', uri=True)
     try:
         require(conn.execute('PRAGMA integrity_check').fetchone() == ('ok',))
@@ -535,6 +536,7 @@ def execute(payload_file, payload_sha):
     }
     write_journal(journal_path, journal)
 
+    mutated = False
     try:
         stage_tree(new_dir, new_content)
         shutil.copytree(old_dir / 'server/node_modules', new_dir / 'server/node_modules', symlinks=False)
@@ -545,8 +547,9 @@ def execute(payload_file, payload_sha):
         write_journal(journal_path, journal)
 
         stop_service()
-        atomic_file(ENV, new_env, ENV.with_name(f'.runtime.env.sentry.{payload_sha[:12]}'), env_meta)
-        replace_current(ROOT, new_sha, f'.current.sentry.{payload_sha[:12]}', OLD)
+        mutated = True
+        atomic_file(ENV, new_env, ENV.with_name(f'.runtime.env.combined.{payload_sha[:12]}'), env_meta)
+        replace_current(ROOT, new_sha, f'.current.combined.{payload_sha[:12]}', OLD)
         start_service()
         health(new_sha)
         journal['phase'] = 'prepared_cutover_verify_required_rollback_armed'
@@ -556,16 +559,26 @@ def execute(payload_file, payload_sha):
         write_journal(journal_path, journal)
         print(f'{PREFIX}PREPARED_CUTOVER_VERIFY_REQUIRED {new_sha}')
     except BaseException:
+        recovery_ok = False
         try:
-            stop_service()
-            if safe(ENV).read_bytes() != old_env:
-                atomic_file(ENV, old_env, ENV.with_name(f'.runtime.env.rb.{payload_sha[:12]}'), env_meta)
-            if os.readlink(ROOT / 'current') != 'releases/' + OLD:
-                replace_current(ROOT, OLD, f'.current.rb.{payload_sha[:12]}', new_sha)
-            start_service()
-            journal['phase'] = 'failed_before_live_mutation_artifacts_retained'
-            write_journal(journal_path, journal)
+            if mutated:
+                stop_service()
+                if safe(ENV).read_bytes() != old_env:
+                    atomic_file(ENV, old_env, ENV.with_name(f'.runtime.env.rb.{payload_sha[:12]}'), env_meta)
+                if os.readlink(ROOT / 'current') != 'releases/' + OLD:
+                    replace_current(ROOT, OLD, f'.current.rb.{payload_sha[:12]}', new_sha)
+                start_service()
+                health(OLD)
+                journal['db_after'] = db_check(DATABASE)
+                recovery_ok = True
+                journal['phase'] = 'rolled_back_old_code_env_live_db_retained'
+            else:
+                journal['phase'] = 'failed_before_live_mutation_artifacts_retained'
+        except BaseException:
+            # Never claim a clean rollback: retain an armed phase for reconciliation.
+            journal['phase'] = 'rollback_incomplete_reconcile_required'
         finally:
+            write_journal(journal_path, journal)
             raise
 
 

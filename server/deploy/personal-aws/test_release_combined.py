@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -53,6 +54,46 @@ class ReleaseCombinedTests(unittest.TestCase):
         bad2['server/src/auth-plugin-routes.js'] = {'before_sha256': 'wrong', 'content': 'x'}
         with self.assertRaises(ValueError):
             MOD.apply_payload(old, {'sentry_dsn': DSN, 'files': bad2})
+
+    def test_validate_lock_enforces_live_dependency_pins(self):
+        root = Path(__file__).resolve().parents[3]
+        content = {name: (root / name).read_bytes() for name in MOD.FROZEN_DEPENDENCIES}
+        MOD.validate_lock(content)
+        stale = dict(MOD.FROZEN_DEPENDENCIES)
+        stale['server/package.json'] = b'stale-pre-sentry-package'
+        with self.assertRaises(ValueError):
+            MOD.validate_lock(stale)
+
+    def test_manifest_requires_41_entries(self):
+        names = [f'f{i}' for i in range(41)]
+        lines = ''.join(f'{"a" * 64}  {n}\n' for n in names).encode()
+        self.assertEqual(len(MOD.manifest(lines)), 41)
+        with self.assertRaises(ValueError):
+            MOD.manifest(b''.join(lines.splitlines(keepends=True)[:-1]))
+
+    def test_replace_current_is_atomic_and_reversible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            releases = root / 'releases'
+            old = releases / ('a' * 64)
+            new = releases / ('b' * 64)
+            old.mkdir(parents=True)
+            new.mkdir()
+            current = root / 'current'
+            current.symlink_to('releases/' + 'a' * 64)
+            MOD.replace_current(root, 'b' * 64, '.current.test', 'a' * 64)
+            self.assertEqual(os.readlink(current), 'releases/' + 'b' * 64)
+            MOD.replace_current(root, 'a' * 64, '.current.rb', 'b' * 64)
+            self.assertEqual(os.readlink(current), 'releases/' + 'a' * 64)
+
+    def test_active_journals_blocks_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tx = Path(tmp).resolve() / 'payload'
+            tx.mkdir()
+            (tx / 'journal.json').write_text(json.dumps({'phase': 'prepared_cutover_verify_required_rollback_armed'}))
+            self.assertEqual(len(MOD.active_journals(Path(tmp).resolve())), 1)
+            (tx / 'journal.json').write_text(json.dumps({'phase': 'finalized_after_explicit_parent_verify'}))
+            self.assertEqual(MOD.active_journals(Path(tmp).resolve()), [])
 
     def test_db_check_readonly(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { config } from './config.js';
 import { initializeEmptyAuthDatabase } from './auth-migration.js';
+import { createAuthSchema } from './auth-schema.js';
 import { assertAppWriteAllowed } from './auth-write-fence.js';
 
 export const db = new DatabaseSync(config.DATABASE_URL);
@@ -456,6 +457,10 @@ export function initDatabase() {
   if (!db.queryOne("SELECT name FROM sqlite_master WHERE type='table' AND name='auth_migration'") &&
       !db.queryOne('SELECT id FROM users LIMIT 1')) {
     initializeEmptyAuthDatabase(db);
+  } else if (db.queryOne("SELECT name FROM sqlite_master WHERE type='table' AND name='auth_migration'")) {
+    // Additive plugin schema (2FA, admin, sessions) is idempotent and safe for
+    // an already-migrated live DB. Never imports or rewrites customer accounts.
+    createAuthSchema(db);
   }
 }
 
