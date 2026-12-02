@@ -3189,3 +3189,35 @@ body:has(#portal-loading:not([hidden])) .portal-backdrop {
 #desk-return-overlay h2{font-size:18px;line-height:24px;margin:0}
 #desk-return-overlay p{color:#565e74;margin:0}
 #desk-return-overlay .btn{font-size:15px;padding:12px 24px;cursor:pointer}
+
+.channels-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.youtube-card-attention {
+  padding: 10px 12px;
+  border-radius: var(--control-radius);
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.channel-modal-form {
+  display: grid;
+  gap: 14px;
+}
+
+.channel-modal-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.channel-modal-section-sep {
+  border-top: 1px solid var(--surface-border);
+  padding-top: 12px;
+  display: grid;
+  gap: 10px;
+}

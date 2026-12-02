@@ -502,7 +502,12 @@ test('All provider targets share the compact card without unsupported planner ac
     assert.match(html, /Auto go-live/);
     assert.match(html, /Live status unavailable/);
     assert.match(html, /Automatic go-live enabled for this destination\./);
-    assert.doesNotMatch(html, /Plan<|Edit<|data-view="broadcasts"|Choose a broadcast|Connected and ready|Unknown|OBS/);
+    if (provider === 'facebook') {
+      assert.match(html, /data-action="open-channel-modal" data-provider="facebook" data-target-id="yt-1">Edit<\/button>/);
+      assert.doesNotMatch(html, /Plan<|data-view="broadcasts"|Choose a broadcast|Connected and ready|Unknown|OBS/);
+    } else {
+      assert.doesNotMatch(html, /Plan<|Edit<|data-view="broadcasts"|Choose a broadcast|Connected and ready|Unknown|OBS/);
+    }
     assert.match(html, /data-action="toggle-provider-target" data-target-id="yt-1"/);
     if (provider === 'facebook') assert.match(html, /#1877F2/);
     if (provider === 'twitch') assert.match(html, /#9146FF/);
@@ -534,7 +539,8 @@ test('Facebook card retains provider privacy details without treating broadcast 
   assert.match(render(), /Privacy is Only Me\./);
   assert.match(render(), /Selected broadcast: Service &lt;script&gt; · Private · Live/);
   assert.match(render(), /Live status unavailable/);
-  assert.doesNotMatch(render(), /<strong>Broadcast Live<|<script>|Plan<|Edit</);
+  assert.doesNotMatch(render(), /<strong>Broadcast Live<|<script>|Plan</);
+  assert.match(render(), /data-action="open-channel-modal" data-provider="facebook" data-target-id="yt-1">Edit<\/button>/);
   state.setup.destinations[0].detail = '';
   assert.match(render(), /Personal Profile broadcasts default to Only Me until Facebook privacy is changed there\./);
 });
@@ -560,7 +566,7 @@ test('YouTube card: current connected destination requires a broadcast, not inve
   assert.match(html, /Choose a broadcast/);
   assert.match(html, /Select or create a broadcast to finish setup\./);
   assert.match(html, /Automatic go-live enabled for this destination\./);
-  assert.match(html, /data-view="broadcasts">Plan<\/button>/);
+  assert.match(html, /data-action="open-channel-modal" data-provider="youtube" data-target-id="yt-1">Choose broadcast<\/button>/);
   assert.match(html, /viewBox="0 0 28 20".*fill="#FF0000"/);
   assert.match(html, /<span>Auto go-live<\/span>/);
   assert.doesNotMatch(html, /OBS|Unknown|Offline|Not streaming|Waiting for encoder|status-chip-success|Live status unavailable/);
@@ -591,17 +597,21 @@ test('YouTube card: reported broadcast, relay and receiving facts remain separat
   assert.doesNotMatch(render(), /<strong>Broadcast Live<\/strong>/);
 });
 
-test('YouTube card: off and explicit reconnect retain selection and Plan navigation', () => {
+test('YouTube card: off and explicit reconnect retain selection and modal navigation; setup-required surfaces when off', () => {
   const { target, state, render } = youtubeCardContext({ connected: true });
   target.selected = false;
   assert.match(render(), /Automatic go-live off/);
   assert.match(render(), /Automatic go-live is disabled for this destination\./);
   assert.doesNotMatch(render(), /Automatic go-live enabled|checked/);
+  state.setup.destinations[0].status = 'setup-required';
+  state.setup.destinations[0].detail = 'YouTube broadcast selection or creation is required.';
+  state.setup.destinations[0].broadcast = null;
+  assert.match(render(), /Choose a broadcast/);
   state.setup.destinations[0].connected = false;
   target.selected = true;
   assert.match(render(), /Connection needs attention/);
   assert.match(render(), /Open Channels to reconnect\./);
-  assert.match(render(), /data-view="broadcasts">Plan<\/button>/);
+  assert.match(render(), /data-action="open-channel-modal" data-provider="youtube" data-target-id="yt-1">Choose broadcast<\/button>/);
   assert.doesNotMatch(render(), /Offline/);
   assert.doesNotMatch(render().match(/<input[^>]+>/)[0], /disabled/);
 });
@@ -615,7 +625,7 @@ test('YouTube card: actual broadcast details and target attributes are escaped; 
   assert.match(html, /Name &lt;img src=x&gt;/);
   assert.match(html, /&lt;script&gt;bad&lt;\/script&gt;/);
   assert.match(html, /data-target-id="yt&quot; onfocus=&quot;bad"/);
-  assert.match(html, /data-view="broadcasts">Edit<\/button>/);
+  assert.match(html, /data-action="open-channel-modal" data-provider="youtube" data-target-id="yt&quot; onfocus=&quot;bad">Edit<\/button>/);
   assert.doesNotMatch(html, /<script>|<img| · Ready/);
   assert.match(html, /Live status unavailable/);
 });
@@ -671,4 +681,47 @@ test('frontend branding uses the local mark and exported text wordmark', () => {
   assert.ok(dockHtml.includes('assets/brand/favicon.svg'));
   assert.ok(dockHtml.includes('assets/brand/emberstage-logo.svg'));
   assert.ok(!dockHtml.includes('assets/brand/emberstage-wordmark.svg'), 'compact dock must not duplicate the wordmark');
+});
+
+test('Channel modals and bulk actions: YouTube, Facebook, Custom RTMP, Update titles, Toggle all, and logout cleanup', async () => {
+  const { context, state } = youtubeCardContext({ connected: true, status: 'setup-required', detail: 'YouTube broadcast selection or creation is required.', broadcast: null });
+  state.providerTargets.push({ id: 'fb-1', provider: 'facebook', name: 'Main Page', selected: false });
+  state.setup.destinations.push({ id: 'fb-1', provider: 'facebook', name: 'Main Page', selected: false, connected: true, draftTitle: 'Draft Sunday', draftDescription: 'Desc' });
+  state.setup.destinations.push({ id: 'crt-1', type: 'custom_rtmp', provider: 'custom_rtmp', name: 'Backup RTMP', selected: true });
+  state.customTargets = [{ id: 'crt-1', name: 'Backup RTMP', stream_url: 'rtmps://ingest.example.invalid/live', selected: true }];
+
+  const modalNode = { style: {}, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, querySelector() { return null; } };
+  const modalContentNode = { innerHTML: '', querySelector() { return null; } };
+  const channelsPanelNode = { innerHTML: '', querySelector() { return null; }, hidden: false, parentElement: null };
+  context.document.getElementById = (id) => {
+    if (id === 'portal-modal') return modalNode;
+    if (id === 'portal-modal-content') return modalContentNode;
+    if (id === 'channels-panel') return channelsPanelNode;
+    return null;
+  };
+  context.placeChannelsPanel = () => {};
+  context.ensureYoutubeBroadcasts = async () => [];
+
+  vm.runInContext('renderChannelsPanel()', context);
+  assert.match(channelsPanelNode.innerHTML, /2 of 3 enabled/);
+  assert.match(channelsPanelNode.innerHTML, /data-action="open-bulk-titles-modal"\s*>Update titles<\/button>/);
+  assert.match(channelsPanelNode.innerHTML, /data-action="toggle-all-targets"\s*>Turn all on<\/button>/);
+  assert.match(channelsPanelNode.innerHTML, /data-action="open-custom-modal" data-target-id="crt-1"/);
+
+  vm.runInContext('openChannelModal("facebook", "fb-1")', context);
+  assert.equal(state.ui.modal.open, true);
+  assert.match(modalContentNode.innerHTML, /id="modal-facebook-metadata-form"/);
+  assert.match(modalContentNode.innerHTML, /Draft Sunday/);
+
+  vm.runInContext('openCustomTargetModal("crt-1")', context);
+  assert.match(modalContentNode.innerHTML, /id="modal-custom-target-form"/);
+  assert.match(modalContentNode.innerHTML, /Backup RTMP/);
+
+  vm.runInContext('openBulkTitlesModal()', context);
+  assert.match(modalContentNode.innerHTML, /id="modal-bulk-titles-form"/);
+  assert.match(modalContentNode.innerHTML, /Your channel.*choose broadcast first/);
+
+  vm.runInContext('clearLocalAccount()', context);
+  assert.equal(state.ui.modal.open, false);
+  assert.equal(modalContentNode.innerHTML, '');
 });

@@ -1601,15 +1601,15 @@ function renderProviderTargetRow(target) {
 
 function destinationCardStatus(target, destination) {
   if (destination?.connected === false) return { title: 'Connection needs attention', detail: 'Open Channels to reconnect.', attention: true };
+  if (target.provider === 'youtube' && !destination?.broadcast && (destination?.status === 'setup-required' || destination?.detail === 'YouTube broadcast selection or creation is required.')) {
+    return { title: 'Choose a broadcast', detail: 'Select or create a broadcast to finish setup.', attention: true };
+  }
   if (!target.selected) return { title: 'Automatic go-live off', detail: 'Automatic go-live is disabled for this destination.' };
   const delivery = destination?.delivery;
   const asserted = (value) => typeof value === 'string' && value.trim() && value.toLowerCase() !== 'unknown';
   if (asserted(delivery?.broadcastStatus)) return { title: `Broadcast ${titleCase(delivery.broadcastStatus)}`, detail: 'Reported destination broadcast status.' };
   if (asserted(delivery?.relayState)) return { title: `Relay ${titleCase(delivery.relayState)}`, detail: 'Reported destination relay status.' };
   if (asserted(delivery?.streamStatus)) return { title: `Receiving ${titleCase(delivery.streamStatus)}`, detail: 'Reported destination receiving status.' };
-  if (target.provider === 'youtube' && !destination?.broadcast && (destination?.status === 'setup-required' || destination?.detail === 'YouTube broadcast selection or creation is required.')) {
-    return { title: 'Choose a broadcast', detail: 'Select or create a broadcast to finish setup.' };
-  }
   if (destination?.status === 'setup-required') return { title: 'Setup required', detail: destination.detail || 'Finish destination setup in Channels.' };
   if (destination?.ready === true) return { title: 'Destination setup ready', detail: 'Live status is reported separately from setup readiness.' };
   if (destination?.ready === false) return { title: 'Destination setup incomplete', detail: destination.detail || 'Finish destination setup in Channels.' };
@@ -1655,11 +1655,13 @@ function renderDestinationCard(target) {
         <p>${escapeHtml(status.detail)}</p>
         ${telemetry.length > 1 || (!target.selected || status.attention) && telemetry.length ? `<div class="youtube-card-telemetry">${telemetry.map(([label, value]) => `${label} ${escapeHtml(titleCase(value))}`).join(' · ')}</div>` : ''}
         ${broadcastDetails ? `<div class="youtube-card-broadcast">Selected broadcast: ${escapeHtml(broadcastDetails)}</div>` : ''}
+        ${target.provider === 'facebook' && destination?.draftTitle ? `<div class="youtube-card-broadcast">Draft title: ${escapeHtml(destination.draftTitle)}</div>` : ''}
         ${facebookPrivacyNote ? `<div class="youtube-card-broadcast">${escapeHtml(facebookPrivacyNote)}</div>` : ''}
         ${target.provider === 'facebook' && destination?.detail && destination.detail !== status.detail ? `<div class="youtube-card-broadcast">${escapeHtml(destination.detail)}</div>` : ''}
       </div>
       ${target.selected ? '<div class="youtube-card-permission">Automatic go-live enabled for this destination.</div>' : ''}
-      ${target.provider === 'youtube' ? `<div class="youtube-card-actions"><button class="btn btn-secondary btn-compact" type="button" data-action="open-view" data-view="broadcasts">${broadcast ? 'Edit' : 'Plan'}</button></div>` : ''}
+      ${target.provider === 'youtube' ? `<div class="youtube-card-actions"><button class="btn btn-secondary btn-compact" type="button" data-action="open-channel-modal" data-provider="youtube" data-target-id="${escapeHtml(target.id)}">${broadcast ? 'Edit' : 'Choose broadcast'}</button></div>` : ''}
+      ${target.provider === 'facebook' ? `<div class="youtube-card-actions"><button class="btn btn-secondary btn-compact" type="button" data-action="open-channel-modal" data-provider="facebook" data-target-id="${escapeHtml(target.id)}">Edit</button></div>` : ''}
     </article>
   `;
 }
@@ -1744,6 +1746,7 @@ function renderCustomTargets() {
               </div>
               <div class="destination-board-side">
                 ${meterPill(`Relay ${titleCase(relay)}`, toneForRelay(relay))}
+                <button class="btn btn-secondary btn-compact" type="button" data-action="open-custom-modal" data-target-id="${escapeHtml(target.id)}" ${isSetupLocked() ? 'disabled' : ''}>Edit</button>
                 <button class="btn btn-secondary btn-compact" type="button" data-action="delete-custom-target" data-target-id="${escapeHtml(target.id)}" ${isSetupLocked() || isBusy(`delete-custom-target-${target.id}`) ? 'disabled' : ''}>Delete</button>
               </div>
             </div>
@@ -1793,6 +1796,9 @@ function renderChannelsPanel() {
   if (!panel) return;
   const selected = selectedDestinations().length;
   const total = state.providerTargets.length + state.customTargets.length;
+  const allTargets = [...state.providerTargets, ...state.customTargets];
+  const allSelected = total > 0 && allTargets.every((item) => item.selected);
+  const hasMetadataTargets = state.providerTargets.some((t) => t.provider === 'youtube' || t.provider === 'facebook');
   const onChannelsPage = currentViewName() === 'broadcasts';
   panel.innerHTML = `
     <div class="panel-stack channels-panel-shell ${onChannelsPage ? 'is-page' : 'is-rail'}">
@@ -1802,7 +1808,11 @@ function renderChannelsPanel() {
           <h2>Your channels</h2>
           <p>${escapeHtml(total ? `${selected} of ${total} enabled` : 'None connected')}</p>
         </div>
-        <button class="btn btn-secondary btn-compact" type="button" data-channel-management data-action="open-view" data-view="broadcasts" ${onChannelsPage ? 'hidden' : ''}>Manage</button>
+        <div class="channels-head-actions">
+          ${hasMetadataTargets ? `<button class="btn btn-secondary btn-compact" type="button" data-action="open-bulk-titles-modal" ${isSetupLocked() ? 'disabled' : ''}>Update titles</button>` : ''}
+          ${total ? `<button class="btn btn-secondary btn-compact" type="button" data-action="toggle-all-targets" ${isSetupLocked() || isBusy('toggle-all-targets') ? 'disabled' : ''}>${isBusy('toggle-all-targets') ? 'Updating…' : allSelected ? 'Turn all off' : 'Turn all on'}</button>` : ''}
+          <button class="btn btn-secondary btn-compact" type="button" data-channel-management data-action="open-view" data-view="broadcasts" ${onChannelsPage ? 'hidden' : ''}>Manage</button>
+        </div>
       </div>
       ${renderStatus('channels')}
       ${sessionLockCopy()}
@@ -2282,6 +2292,243 @@ function closeModal(result = false) {
   state.ui.modal.card = null;
   if (restoreFocusTo && typeof restoreFocusTo.focus === 'function') restoreFocusTo.focus();
   if (resolver) resolver(result);
+}
+
+function openPortalFormModal(title, kicker, bodyHtml, focusSelector) {
+  const active = document.activeElement;
+  const backdrop = modalBackdrop();
+  const content = modalContent();
+  content.innerHTML = `
+    <div class="modal-stack">
+      <div>
+        <p class="field-label">${escapeHtml(kicker)}</p>
+        <h2 id="portal-modal-title">${escapeHtml(title)}</h2>
+      </div>
+      ${bodyHtml}
+    </div>
+  `;
+  backdrop.style.display = 'flex';
+  backdrop.setAttribute('aria-hidden', 'false');
+  state.ui.modal.open = true;
+  state.ui.modal.restoreFocusTo = active;
+  state.ui.modal.card = backdrop.querySelector('.modal-card');
+  const first = (focusSelector && content.querySelector(focusSelector)) || content.querySelector(FOCUSABLE_SELECTOR);
+  if (first) first.focus();
+}
+
+function renderYoutubeChannelModalBody(target, mode = 'select') {
+  const destination = findDestinationById(target.id);
+  const broadcasts = state.youtubeBroadcasts[target.id] || [];
+  const selectedId = state.youtubeBroadcastSelections[target.id] || destination?.broadcast?.id || '';
+  const current = broadcasts.find((b) => b.id === selectedId) || destination?.broadcast || null;
+  const createMode = mode === 'create' || (!broadcasts.length && !current && mode !== 'select');
+  return `
+    ${renderStatus(`channel-modal-${target.id}`)}
+    ${sessionLockCopy()}
+    <div class="channel-modal-tabs">
+      <button class="btn ${!createMode ? '' : 'btn-secondary'} btn-compact" type="button" data-action="modal-yt-mode" data-mode="select" data-target-id="${escapeHtml(target.id)}">Choose existing</button>
+      <button class="btn ${createMode ? '' : 'btn-secondary'} btn-compact" type="button" data-action="modal-yt-mode" data-mode="create" data-target-id="${escapeHtml(target.id)}">Create new broadcast</button>
+      <button class="btn btn-secondary btn-compact" type="button" data-action="modal-refresh-broadcasts" data-target-id="${escapeHtml(target.id)}" ${isBusy(`load-broadcasts-${target.id}`) ? 'disabled' : ''}>${isBusy(`load-broadcasts-${target.id}`) ? 'Loading…' : 'Refresh'}</button>
+    </div>
+    ${createMode ? `
+      <form id="modal-youtube-create-form" class="channel-modal-form" data-target-id="${escapeHtml(target.id)}">
+        <label class="field-shell">
+          <span>Title</span>
+          <input class="form-control" type="text" name="title" maxlength="100" required placeholder="Sunday service">
+        </label>
+        <label class="field-shell">
+          <span>Description</span>
+          <textarea class="form-control" name="description" rows="3" maxlength="5000"></textarea>
+        </label>
+        <div class="field-grid field-grid-2">
+          <label class="field-shell">
+            <span>Privacy</span>
+            <select class="form-control" name="privacyStatus">
+              ${YOUTUBE_PRIVACY.map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join('')}
+            </select>
+          </label>
+          <label class="field-shell">
+            <span>Latency</span>
+            <select class="form-control" name="latencyPreference">
+              ${YOUTUBE_LATENCY.map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join('')}
+            </select>
+          </label>
+        </div>
+        <div class="panel-actions panel-actions-wrap">
+          <button class="btn" type="submit" ${isSetupLocked() || isBusy('youtube-create') ? 'disabled' : ''}>${isBusy('youtube-create') ? 'Creating…' : 'Create & select'}</button>
+          <button class="btn btn-secondary" type="button" data-modal-action="cancel">Cancel</button>
+        </div>
+      </form>
+    ` : `
+      <form id="modal-youtube-select-form" class="channel-modal-form" data-target-id="${escapeHtml(target.id)}">
+        <label class="field-shell">
+          <span>Broadcast</span>
+          <select class="form-control" name="broadcastId" ${isSetupLocked() ? 'disabled' : ''}>
+            <option value="">Choose a broadcast…</option>
+            ${broadcasts.map((b) => `<option value="${escapeHtml(b.id)}" ${b.id === selectedId ? 'selected' : ''}>${escapeHtml(b.title || 'Untitled')} (${escapeHtml(titleCase(b.privacyStatus || 'private'))})</option>`).join('')}
+          </select>
+        </label>
+        <div class="panel-actions panel-actions-wrap">
+          <button class="btn" type="submit" ${isSetupLocked() || !broadcasts.length || isBusy(`select-broadcast-${target.id}`) ? 'disabled' : ''}>${isBusy(`select-broadcast-${target.id}`) ? 'Saving…' : 'Use selected broadcast'}</button>
+          <button class="btn btn-secondary" type="button" data-modal-action="cancel">Close</button>
+        </div>
+      </form>
+      ${current ? `
+        <form id="modal-youtube-update-form" class="channel-modal-form channel-modal-section-sep" data-target-id="${escapeHtml(target.id)}">
+          <p class="field-label">Selected broadcast details</p>
+          <label class="field-shell">
+            <span>Title</span>
+            <input class="form-control" type="text" name="title" maxlength="100" required value="${escapeHtml(current.title || '')}">
+          </label>
+          <label class="field-shell">
+            <span>Description</span>
+            <textarea class="form-control" name="description" rows="3" maxlength="5000">${escapeHtml(current.description || '')}</textarea>
+          </label>
+          <div class="field-grid field-grid-2">
+            <label class="field-shell">
+              <span>Privacy</span>
+              <select class="form-control" name="privacyStatus">
+                ${YOUTUBE_PRIVACY.map((o) => `<option value="${o.value}" ${(current.privacyStatus || 'private').toLowerCase() === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
+              </select>
+            </label>
+            <label class="field-shell">
+              <span>Latency</span>
+              <select class="form-control" name="latencyPreference">
+                ${YOUTUBE_LATENCY.map((o) => `<option value="${o.value}" ${(current.latencyPreference || 'normal').toLowerCase() === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
+              </select>
+            </label>
+          </div>
+          <div class="panel-actions panel-actions-wrap">
+            <button class="btn" type="submit" ${isSetupLocked() || isBusy('youtube-update') ? 'disabled' : ''}>${isBusy('youtube-update') ? 'Saving…' : 'Save details'}</button>
+          </div>
+        </form>
+      ` : ''}
+    `}
+  `;
+}
+
+async function openChannelModal(provider, targetId, mode = 'select') {
+  const target = state.providerTargets.find((t) => t.id === targetId);
+  if (!target) return;
+  if (provider === 'youtube') {
+    state.selectedYoutubeTargetId = targetId;
+    openPortalFormModal(target.name, 'YouTube channel', renderYoutubeChannelModalBody(target, mode), 'select, input');
+    await ensureYoutubeBroadcasts(targetId, { silent: true });
+    if (state.ui.modal.open) {
+      openPortalFormModal(target.name, 'YouTube channel', renderYoutubeChannelModalBody(target, mode), 'select, input');
+    }
+    return;
+  }
+  if (provider === 'facebook') {
+    const destination = findDestinationById(targetId);
+    openPortalFormModal(target.name, 'Facebook destination', `
+      ${renderStatus(`channel-modal-${targetId}`)}
+      ${sessionLockCopy()}
+      <form id="modal-facebook-metadata-form" class="channel-modal-form" data-target-id="${escapeHtml(targetId)}">
+        <label class="field-shell">
+          <span>Pre-stream title</span>
+          <input class="form-control" type="text" name="title" maxlength="255" value="${escapeHtml(destination?.draftTitle || '')}" placeholder="Sunday service">
+        </label>
+        <label class="field-shell">
+          <span>Description</span>
+          <textarea class="form-control" name="description" rows="3" maxlength="5000">${escapeHtml(destination?.draftDescription || '')}</textarea>
+        </label>
+        <div class="panel-actions panel-actions-wrap">
+          <button class="btn" type="submit" ${isSetupLocked() || isBusy(`fb-meta-${targetId}`) ? 'disabled' : ''}>${isBusy(`fb-meta-${targetId}`) ? 'Saving…' : 'Save details'}</button>
+          <button class="btn btn-secondary" type="button" data-modal-action="cancel">Cancel</button>
+        </div>
+      </form>
+    `, 'input[name="title"]');
+  }
+}
+
+function openCustomTargetModal(targetId) {
+  const target = state.customTargets.find((t) => t.id === targetId);
+  if (!target) return;
+  openPortalFormModal(target.name, 'Custom RTMP destination', `
+    ${renderStatus(`custom-modal-${targetId}`)}
+    ${sessionLockCopy()}
+    <form id="modal-custom-target-form" class="channel-modal-form" data-target-id="${escapeHtml(targetId)}">
+      <label class="field-shell">
+        <span>Name</span>
+        <input class="form-control" type="text" name="name" maxlength="80" required value="${escapeHtml(target.name || '')}">
+      </label>
+      <label class="field-shell">
+        <span>RTMP URL</span>
+        <input class="form-control" type="url" name="stream_url" required value="${escapeHtml(target.stream_url || '')}" placeholder="rtmps://ingest.example.com/live">
+      </label>
+      <label class="field-shell">
+        <span>Stream key (leave blank to keep existing)</span>
+        <input class="form-control" type="password" name="stream_key" autocomplete="off" placeholder="Optional replacement key">
+      </label>
+      <div class="panel-actions panel-actions-wrap">
+        <button class="btn" type="submit" ${isSetupLocked() || isBusy(`custom-edit-${targetId}`) ? 'disabled' : ''}>${isBusy(`custom-edit-${targetId}`) ? 'Saving…' : 'Save destination'}</button>
+        <button class="btn btn-secondary" type="button" data-modal-action="cancel">Cancel</button>
+      </div>
+    </form>
+  `, 'input[name="name"]');
+}
+
+function openBulkTitlesModal() {
+  const targets = state.providerTargets.filter((t) => t.provider === 'youtube' || t.provider === 'facebook');
+  if (!targets.length) return;
+  openPortalFormModal('Update stream details', 'Channels', `
+    ${renderStatus('bulk-titles-modal')}
+    ${sessionLockCopy()}
+    <form id="modal-bulk-titles-form" class="channel-modal-form">
+      <label class="field-shell">
+        <span>Title</span>
+        <input class="form-control" type="text" name="title" maxlength="255" required placeholder="Sunday service">
+      </label>
+      <label class="field-shell">
+        <span>Description</span>
+        <textarea class="form-control" name="description" rows="3" maxlength="5000"></textarea>
+      </label>
+      <div class="channel-modal-section-sep">
+        <p class="field-label">Apply to channels</p>
+        ${targets.map((t) => {
+          const dest = findDestinationById(t.id);
+          const ytReady = t.provider !== 'youtube' || Boolean(dest?.broadcast);
+          return `
+            <label class="checkbox-line">
+              <input type="checkbox" name="targetIds" value="${escapeHtml(t.id)}" ${t.selected && ytReady ? 'checked' : ''} ${!ytReady ? 'disabled' : ''}>
+              <span>${escapeHtml(t.name)} (${escapeHtml(t.provider === 'youtube' ? 'YouTube' : 'Facebook')}${!ytReady ? ' — choose broadcast first' : ''})</span>
+            </label>
+          `;
+        }).join('')}
+      </div>
+      <div class="panel-actions panel-actions-wrap">
+        <button class="btn" type="submit" ${isSetupLocked() || isBusy('bulk-titles') ? 'disabled' : ''}>${isBusy('bulk-titles') ? 'Updating…' : 'Update selected'}</button>
+        <button class="btn btn-secondary" type="button" data-modal-action="cancel">Cancel</button>
+      </div>
+    </form>
+  `, 'input[name="title"]');
+}
+
+async function handleToggleAllTargets() {
+  if (isSetupLocked()) return;
+  const allTargets = [...state.providerTargets, ...state.customTargets];
+  if (!allTargets.length) return;
+  const nextSelected = !allTargets.every((item) => item.selected);
+  setBusy('toggle-all-targets', true);
+  setStatus('channels', 'pending', nextSelected ? 'Enabling all channels…' : 'Disabling all channels…');
+  renderChannelsPanel();
+  try {
+    for (const target of allTargets) {
+      if (Boolean(target.selected) === nextSelected) continue;
+      const isCustom = state.customTargets.some((c) => c.id === target.id);
+      const endpoint = isCustom
+        ? `/api/workspaces/${state.activeWorkspaceId}/streams/custom-targets/${target.id}/${nextSelected ? 'select' : 'deselect'}`
+        : `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${target.id}/${nextSelected ? 'select' : 'deselect'}`;
+      await apiCall('POST', endpoint);
+    }
+    await refreshWorkspaceAfterMutation('channels', nextSelected ? 'All channels enabled.' : 'All channels disabled.');
+  } catch (error) {
+    setStatus('channels', 'danger', apiErrorMessage(error));
+  } finally {
+    setBusy('toggle-all-targets', false);
+    renderChannelsPanel();
+  }
 }
 
 function openConfirmModal(options) {
@@ -2874,6 +3121,7 @@ function authFailureCopy(error) {
 }
 
 function clearLocalAccount() {
+  if (state.ui?.modal?.open) closeModal(false);
   state.user = null;
   state.workspaces = [];
   state.activeWorkspaceId = null;
@@ -3213,6 +3461,120 @@ function setupEventListeners() {
       event.preventDefault();
       handleBulkUpdate(event.target);
     }
+    if (event.target.id === 'modal-youtube-create-form') {
+      event.preventDefault();
+      (async () => {
+        const targetId = event.target.dataset.targetId;
+        state.selectedYoutubeTargetId = targetId;
+        await handleCreateBroadcast(event.target);
+        if (state.ui.modal.open) {
+          const t = state.providerTargets.find((item) => item.id === targetId);
+          if (t) openPortalFormModal(t.name, 'YouTube channel', renderYoutubeChannelModalBody(t, 'select'));
+        }
+      })();
+    }
+    if (event.target.id === 'modal-youtube-select-form') {
+      event.preventDefault();
+      (async () => {
+        const targetId = event.target.dataset.targetId;
+        const broadcastId = String(new FormData(event.target).get('broadcastId') || '').trim();
+        if (!broadcastId) return;
+        await handleSelectBroadcast(targetId, broadcastId);
+        if (state.ui.modal.open) closeModal(true);
+      })();
+    }
+    if (event.target.id === 'modal-youtube-update-form') {
+      event.preventDefault();
+      (async () => {
+        const targetId = event.target.dataset.targetId;
+        state.selectedYoutubeTargetId = targetId;
+        await handleUpdateBroadcast(event.target);
+        if (state.ui.modal.open) closeModal(true);
+      })();
+    }
+    if (event.target.id === 'modal-facebook-metadata-form') {
+      event.preventDefault();
+      (async () => {
+        const targetId = event.target.dataset.targetId;
+        const fd = new FormData(event.target);
+        setBusy(`fb-meta-${targetId}`, true);
+        try {
+          await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${targetId}/metadata`, {
+            title: String(fd.get('title') || ''),
+            description: String(fd.get('description') || '')
+          });
+          await refreshWorkspaceAfterMutation('channels', 'Facebook destination details saved.');
+          if (state.ui.modal.open) closeModal(true);
+        } catch (error) {
+          setStatus(`channel-modal-${targetId}`, 'danger', apiErrorMessage(error));
+          const t = state.providerTargets.find((item) => item.id === targetId);
+          if (t && state.ui.modal.open) openChannelModal('facebook', targetId);
+        } finally {
+          setBusy(`fb-meta-${targetId}`, false);
+        }
+      })();
+    }
+    if (event.target.id === 'modal-custom-target-form') {
+      event.preventDefault();
+      (async () => {
+        const targetId = event.target.dataset.targetId;
+        const fd = new FormData(event.target);
+        const payload = {
+          name: String(fd.get('name') || '').trim(),
+          stream_url: String(fd.get('stream_url') || '').trim()
+        };
+        const streamKey = String(fd.get('stream_key') || '').trim();
+        if (streamKey) payload.stream_key = streamKey;
+        setBusy(`custom-edit-${targetId}`, true);
+        try {
+          await apiCall('PUT', `/api/workspaces/${state.activeWorkspaceId}/streams/custom-targets/${targetId}`, payload);
+          await refreshWorkspaceAfterMutation('custom-targets', 'Custom RTMP destination updated.');
+          if (state.ui.modal.open) closeModal(true);
+        } catch (error) {
+          setStatus(`custom-modal-${targetId}`, 'danger', apiErrorMessage(error));
+          if (state.ui.modal.open) openCustomTargetModal(targetId);
+        } finally {
+          setBusy(`custom-edit-${targetId}`, false);
+        }
+      })();
+    }
+    if (event.target.id === 'modal-bulk-titles-form') {
+      event.preventDefault();
+      (async () => {
+        const fd = new FormData(event.target);
+        const title = String(fd.get('title') || '').trim();
+        const description = String(fd.get('description') || '').trim();
+        const ids = fd.getAll('targetIds').map(String);
+        if (!title || !ids.length) return;
+        setBusy('bulk-titles', true);
+        try {
+          for (const id of ids) {
+            const t = state.providerTargets.find((item) => item.id === id);
+            if (!t) continue;
+            if (t.provider === 'facebook') {
+              await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${id}/metadata`, { title, description });
+            } else if (t.provider === 'youtube') {
+              const dest = findDestinationById(id);
+              if (dest?.broadcast) {
+                await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${id}/broadcasts/update`, {
+                  title,
+                  description,
+                  privacyStatus: dest.broadcast.privacyStatus || 'private',
+                  latencyPreference: dest.broadcast.latencyPreference || 'normal'
+                });
+              }
+            }
+          }
+          await refreshWorkspaceAfterMutation('channels', 'Stream details updated across selected channels.');
+          if (state.ui.modal.open) closeModal(true);
+        } catch (error) {
+          setStatus('bulk-titles-modal', 'danger', apiErrorMessage(error));
+          if (state.ui.modal.open) openBulkTitlesModal();
+        } finally {
+          setBusy('bulk-titles', false);
+        }
+      })();
+    }
   });
 
   document.addEventListener('click', async (event) => {
@@ -3258,6 +3620,20 @@ function setupEventListeners() {
     if (action === 'connect-provider') handleConnectProvider(button.dataset.provider);
     if (action === 'disconnect-provider') handleDisconnectProvider(button.dataset.provider);
     if (action === 'delete-custom-target') handleDeleteCustomTarget(button.dataset.targetId);
+    if (action === 'open-channel-modal') openChannelModal(button.dataset.provider, button.dataset.targetId);
+    if (action === 'open-custom-modal') openCustomTargetModal(button.dataset.targetId);
+    if (action === 'open-bulk-titles-modal') openBulkTitlesModal();
+    if (action === 'toggle-all-targets') handleToggleAllTargets();
+    if (action === 'modal-yt-mode') {
+      const t = state.providerTargets.find((item) => item.id === button.dataset.targetId);
+      if (t) openPortalFormModal(t.name, 'YouTube channel', renderYoutubeChannelModalBody(t, button.dataset.mode));
+    }
+    if (action === 'modal-refresh-broadcasts') {
+      const targetId = button.dataset.targetId;
+      await ensureYoutubeBroadcasts(targetId, { force: true });
+      const t = state.providerTargets.find((item) => item.id === targetId);
+      if (t && state.ui.modal.open) openPortalFormModal(t.name, 'YouTube channel', renderYoutubeChannelModalBody(t, 'select'));
+    }
     if (action === 'select-youtube-target') {
       state.selectedYoutubeTargetId = button.dataset.targetId;
       setBusy('youtube-target', true);
