@@ -1,5 +1,30 @@
 # Dedicated personal AWS account portal
 
+## Live combined auth/channel release (2026-12-02)
+
+Owner-authorized release
+`57093dc0acb8f3b2d0a938e2bebb3625e0ab757034646f68d715f3fb48980677`
+is finalized at **https://account.emberstage.live/app**. It overlays the
+channel-flow UI (`86182cf`), Better Auth plugin backend/UI (`76224a8`,
+`8d0a1cc`), additive plugin schema startup (`09a7725`), and deploy-controller
+fixes (`95d2c4a`, `4ab2e0b…`) onto live base `ad73d216…`. Eleven runtime files
+changed and `server/src/auth-plugin-routes.js` was added; dependencies are frozen
+at the live post-Sentry digests and `node_modules` was copied from the base
+release. Database, SES, Nango, provider credentials and environment other than
+the existing Sentry keys are unchanged. Old release `ad73d216…` is retained for
+code-only rollback; never restore an older database.
+
+Live verification: service active with `NRestarts=0`, `current` symlink on the
+new release, `GET /app` 200 with the Sentry CSP, `/app/sentry-browser.js` 200,
+`/api/auth/config` advertising twoFactor/magicLink/emailOtp/multiSession/HIBP
+(captcha off because Turnstile keys are not configured), Google/Facebook enabled
+and Twitch disabled as before. Database `PRAGMA integrity_check` ok with 1 user,
+20 devices, 2 device sessions and 0 web sessions; `auth_two_factor` table added
+additively on startup and `auth_migration` retained. Controller `4ab2e0b…`
+passed 9/9 tests and two review rounds; the final re-review could not run due to
+an upstream network failure. Never replay the consumed payload
+`486c493cc3fa0c345b3db2327850a7a550a616d70dea41c83c2493578cf815d2`.
+
 ## Live Sentry observability rollout (2026-12-02)
 
 Owner-authorized release

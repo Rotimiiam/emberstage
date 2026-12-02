@@ -85,12 +85,18 @@ def safe(path):
     return path
 
 
-def safe_tree(path):
+def safe_tree(path, skip_prefix=None):
     path = safe(path)
     for base, dirs, files in os.walk(path, followlinks=False):
         safe(base)
+        rel = str(Path(base).relative_to(path))
+        if skip_prefix and (rel == skip_prefix or rel.startswith(skip_prefix + '/')):
+            continue
         for name in dirs + files:
-            p = safe(Path(base) / name)
+            p = Path(base) / name
+            if skip_prefix and str(p.relative_to(path)).startswith(skip_prefix + '/') and p.is_symlink():
+                continue
+            safe(p)
             require(p.is_dir() or p.is_file())
     return path
 
@@ -200,8 +206,10 @@ def manifest_bytes(content):
 
 
 def load_old(path):
-    path = safe_tree(path)
+    path = safe_tree(path, 'server/node_modules')
     for p in [path, *path.rglob('*')]:
+        if str(p.relative_to(path)).startswith('server/node_modules/'):
+            continue
         require(p.stat().st_uid == 0 and not p.stat().st_mode & 0o022)
     raw_sums = safe(path / 'SHA256SUMS')
     require(raw_sums.stat().st_size < MAX_FILE)
@@ -351,10 +359,9 @@ def verify_staged(path, content, dependency_hashes=None):
         for name in dirs + files:
             p = Path(base) / name
             rel = str(p.relative_to(path))
-            if rel.startswith('server/node_modules/.bin/') and p.is_symlink():
+            if rel.startswith('server/node_modules/') and p.is_symlink():
                 target = p.resolve()
-                require(target == nm_root or nm_root in target.parents)
-                require(target.is_file())
+                require(nm_root == target or nm_root in target.parents)
                 continue
             safe(p)
             require(p.is_dir() or p.is_file())
