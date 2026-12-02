@@ -1637,6 +1637,11 @@ function applyWorkspacePayloads(data) {
   applyWorkspaceMembers(data.membersResult, data.invitationsResult);
 }
 
+async function loadSelectedYoutubeBroadcasts() {
+  if (!state.selectedYoutubeTargetId) return;
+  await ensureYoutubeBroadcasts(state.selectedYoutubeTargetId, { silent: true });
+}
+
 function workspacePlanLabel() {
   if (getWorkspaceEntitlement().plan !== 'pro') return 'Free';
   const plan = getWorkspacePlan();
@@ -1679,9 +1684,7 @@ async function fetchWorkspaceData(options, workspaceId) {
     state.ui.lastLoadedAt = new Date().toISOString();
     updateLastSyncLabel();
 
-    if (state.selectedYoutubeTargetId) {
-      await ensureYoutubeBroadcasts(state.selectedYoutubeTargetId, { silent: true });
-    }
+    await loadSelectedYoutubeBroadcasts();
   } catch (error) {
     state.billing.summaryError = apiErrorMessage(error);
     if (!options.silent) showAlert(`Error loading workspace details: ${apiErrorMessage(error)}`);
@@ -3136,55 +3139,37 @@ async function submitInviteMember() {
   const email = String(document.getElementById('invite-email')?.value || '').trim();
   const role = memberRole(document.getElementById('invite-role')?.value);
   if (!email) { setStatus('members', 'error', 'Enter an email address.'); renderMembersPanel(); return; }
-  try {
-    await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/invitations`, { email, role });
-    closeModal(false);
-    setStatus('members', 'success', 'Invitation sent.');
-    await fetchWorkspaceData({ silent: true }, state.activeWorkspaceId);
-  } catch (error) {
-    closeModal(false);
-    setStatus('members', 'error', apiErrorMessage(error));
-    renderMembersPanel();
-  }
+  await runMemberAction(`/api/workspaces/${state.activeWorkspaceId}/invitations`, { email, role }, 'Invitation sent.');
 }
 
 async function submitMemberRole(button) {
   const memberId = button.dataset.memberId;
   const role = memberRole(document.getElementById('member-role')?.value);
-  try {
-    await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/members/${encodeURIComponent(memberId)}/role`, { role });
-    closeModal(false);
-    setStatus('members', 'success', 'Role updated.');
-    await fetchWorkspaceData({ silent: true }, state.activeWorkspaceId);
-  } catch (error) {
-    closeModal(false);
-    setStatus('members', 'error', apiErrorMessage(error));
-    renderMembersPanel();
-  }
+  await runMemberAction(`/api/workspaces/${state.activeWorkspaceId}/members/${encodeURIComponent(memberId)}/role`,
+    { role }, 'Role updated.');
 }
 
 async function confirmMemberRemove(button) {
   const memberId = button.dataset.memberId;
-  try {
-    await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/members/${encodeURIComponent(memberId)}/remove`, {});
-    closeModal(false);
-    setStatus('members', 'success', 'Member removed.');
-    await fetchWorkspaceData({ silent: true }, state.activeWorkspaceId);
-  } catch (error) {
-    closeModal(false);
-    setStatus('members', 'error', apiErrorMessage(error));
-    renderMembersPanel();
-  }
+  await runMemberAction(`/api/workspaces/${state.activeWorkspaceId}/members/${encodeURIComponent(memberId)}/remove`,
+    {}, 'Member removed.');
 }
 
 async function cancelInvitation(button) {
   const invitationId = button.dataset.invitationId;
   if (!invitationId) return;
+  await runMemberAction(`/api/workspaces/${state.activeWorkspaceId}/invitations/${encodeURIComponent(invitationId)}/cancel`,
+    {}, 'Invitation cancelled.', false);
+}
+
+async function runMemberAction(path, body, successMessage, close = true) {
   try {
-    await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/invitations/${encodeURIComponent(invitationId)}/cancel`, {});
-    setStatus('members', 'success', 'Invitation cancelled.');
+    await apiCall('POST', path, body);
+    if (close) closeModal(false);
+    setStatus('members', 'success', successMessage);
     await fetchWorkspaceData({ silent: true }, state.activeWorkspaceId);
   } catch (error) {
+    if (close) closeModal(false);
     setStatus('members', 'error', apiErrorMessage(error));
     renderMembersPanel();
   }
