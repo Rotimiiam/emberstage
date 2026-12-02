@@ -13,6 +13,7 @@ import { authModels, assertAuthReady, LEGACY_PASSWORD_PREFIX } from './auth-sche
 import { createProvisionedAuthDatabase } from './auth-database.js';
 import { normalizeEmail, mailer, verificationAvailable } from './ses-mailer.js';
 import { installAuthPluginRoutes } from './auth-plugin-routes.js';
+import { installOrganizationRoutes } from './organization-routes.js';
 import {
   googleProfilePolicy, googleUserInfo, twitchUserInfo, facebookUserInfo,
   stripOAuthTokens, createKnownEmailResolver,
@@ -716,6 +717,10 @@ export function installAccountAuth(options) {
     redirect: context.redirect, originOf, originAllowed: context.originAllowed, admit: context.admit,
     readBody: context.readBody, getRuntime: context.getRuntime, resultSession: context.resultSession,
     csrfCookie, settings: context.settings });
+
+  installOrganizationRoutes({ addRoute: context.addRoute, json: context.json, error: context.error,
+    originOf, originAllowed: context.originAllowed, admit: context.admit,
+    readBody: context.readBody, getRuntime: context.getRuntime, settings: context.settings });
 }
 
 export function requestHeaders(req) {

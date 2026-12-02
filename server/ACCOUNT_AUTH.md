@@ -39,6 +39,39 @@ before callback verification. Real-user OAuth completion remains untested.
 Facebook remains app-role only while its app is unpublished/unreviewed.
 See `deploy/personal-aws/README.md` for source pins and deployment evidence.
 
+## Workspaces as organizations (2026-12-02)
+
+The pinned Better Auth `organization` plugin is mapped onto the tables that
+already exist, so workspace and membership identity is unchanged:
+
+| Plugin model | Table | Field mapping |
+| --- | --- | --- |
+| `organization` | `workspaces` | `createdAt` -> `created_at` |
+| `member` | `memberships` | `organizationId` -> `workspace_id`, `userId` -> `user_id`, `createdAt` -> `created_at` |
+| `invitation` | `auth_invitation` | `organizationId` -> `workspace_id`, `inviterId` -> `inviter_id`, `expiresAt` -> `expires_at`, `createdAt` -> `created_at` |
+| session | `auth_sessions` | `activeOrganizationId` -> `active_organization_id` |
+
+Additive columns: `workspaces.slug` (backfilled from `id`), `workspaces.logo`,
+`workspaces.metadata`, `memberships.id` (backfilled `mem_<workspace>_<user>`) and
+`memberships.created_at`. Existing rows keep every previous value.
+
+Two invariants are deliberate:
+
+- `allowUserToCreateOrganization` is `false`. Workspaces are still created only
+  by the atomic signup transaction, never by a second organization transaction.
+- Roles are `owner`, `operator` and `finance` through `createAccessControl`.
+  The plugin's defaults (`admin`, `member`) would violate
+  `memberships.role CHECK(role IN ('owner','operator','finance'))`.
+
+Routes (session + CSRF + origin + rate limit + role gated):
+`GET/POST /api/workspaces/:id/invitations`,
+`POST /api/workspaces/:id/invitations/:invitationId/cancel`,
+`POST /api/auth/invitations/:invitationId/accept`,
+`POST /api/workspaces/:id/members/:memberId/role`,
+`POST /api/workspaces/:id/members/:memberId/remove`.
+Invitation mail is sent through the existing SES mailer and links to
+`/app#invite=<id>`, which the portal does not render yet.
+
 ## Better Auth runtime contract
 
 Branch `feat/better-auth-migration` supplies the pinned Better Auth 1.7.29 runtime
