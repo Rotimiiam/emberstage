@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 process.env.NODE_ENV = 'test';
 process.env.DATABASE_URL = ':memory:';
 process.env.ENCRYPTION_SECRET = 'synthetic-summary-fixture-not-a-real-credential';
+process.env.AUTH_SECRET = 'synthetic-summary-auth-secret-distinct-32-bytes!!';
 process.env.FAKE_WORKERS = 'true';
 process.env.APP_BASE_URL = 'https://account.example';
 // Fail before any accidental external I/O. Tests call the handler without sockets.
@@ -22,6 +23,9 @@ const token = 'da_synthetic_summary_access';
 const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
 db.run('INSERT INTO workspaces (id,name,created_at,paid_until,paystack_status) VALUES (?,?,?,?,?)', ['ws_summary','Synthetic',now,future,'active']);
 db.run("INSERT INTO workspaces (id,name,created_at) VALUES ('ws_other','Other',?)", [now]);
+db.run('INSERT INTO users (id,email,password_hash,created_at,auth_email,auth_name,auth_email_verified,auth_updated_at,email_verification_required,email_verified_at) VALUES (?,?,?,?,?,?,1,?,1,?)',
+  ['owner_summary','owner@example.invalid','synthetic',now,'owner@example.invalid','owner_summary',now,now]);
+db.run("INSERT INTO memberships (workspace_id,user_id,role) VALUES ('ws_summary','owner_summary','owner')");
 db.run("INSERT INTO devices (id,workspace_id,name,status,created_at,ingest_key_hash,ingest_key_last4) VALUES ('dev_summary','ws_summary','Synthetic','active',?,'DO_NOT_EXPOSE_HASH','NOPE')", [now]);
 db.run('INSERT INTO device_sessions (id,device_id,refresh_token_hash,expires_at,refresh_token_expires_at,created_at) VALUES (?,?,?,?,?,?)', [tokenHash,'dev_summary','DO_NOT_EXPOSE_REFRESH',future,future,now]);
 db.run("INSERT INTO provider_connections (id,workspace_id,provider,encrypted_tokens,status,updated_at) VALUES ('conn_summary','ws_summary','youtube','DO_NOT_EXPOSE_PROVIDER','connected',?)", [now]);
@@ -48,7 +52,8 @@ test('exact device scope and paid summary are bounded, no credentials or provide
   assert.equal((await request('/api/device/summary?workspaceId=ws_other')).data.workspaceId,'ws_summary');
   assert.equal((await request('/api/workspaces/ws_other/devices')).status,403);
   assert.equal((await request('/api/device/summary',{})).status,401);
-  db.run("INSERT INTO users (id,email,password_hash,created_at) VALUES ('user_summary','synthetic@example.invalid','synthetic',?)", [now]);
+  db.run('INSERT INTO users (id,email,password_hash,created_at,auth_email,auth_name,auth_email_verified,auth_updated_at) VALUES (?,?,?,?,?,?,0,?)',
+    ['user_summary','synthetic@example.invalid','synthetic',now,'synthetic@example.invalid','user_summary',now]);
   db.run("INSERT INTO web_sessions (id,user_id,csrf_secret,expires_at) VALUES ('web_summary','user_summary','synthetic',?)", [future]);
   assert.equal((await request('/api/device/summary',{cookie:'session_id=web_summary'})).status,401);
 });

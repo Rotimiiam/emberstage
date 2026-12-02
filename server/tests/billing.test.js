@@ -5,15 +5,18 @@ import crypto from 'node:crypto';
 
 Object.assign(process.env, {
   DATABASE_URL: ':memory:', ENCRYPTION_SECRET: 'test-secret-key-must-be-long-and-secure-32-bytes!',
+  AUTH_SECRET: 'billing-synthetic-auth-secret-distinct-from-encryption-32-bytes!',
+  SES_FROM_EMAIL: 'billing@example.invalid',
   PAYSTACK_SECRET_KEY: 'sk_test_mock', PAYSTACK_PLAN_CODE: 'PLN_pro', PAYSTACK_PLAN_AMOUNT: '300000',
   PAYSTACK_CURRENCY: 'NGN', FAKE_WORKERS: 'true', APP_BASE_URL: 'http://127.0.0.1:3000'
 });
 const { handleRequest, getWorkspaceEntitlement, getStrictWorkspaceEntitlement, expireStreamingSessions } = await import('../src/server.js');
 const { initDatabase, db } = await import('../src/db.js');
 const { config } = await import('../src/config.js');
+const { registerVerified } = await import('./verification-fixture.js');
 initDatabase();
 const fetchHttp = globalThis.fetch;
-let server, base, sequence = 0, provider, calls;
+let server, base, sequence = 0, provider, calls, sharedAuth;
 const plan = { plan_code: 'PLN_pro', amount: 300000, currency: 'NGN', interval: 'monthly', domain: 'test' };
 const payments = new Map();
 function paid(reference, overrides = {}) {
@@ -21,13 +24,11 @@ function paid(reference, overrides = {}) {
     plan_object: plan, domain: 'test', paid_at: new Date().toISOString(), customer: { customer_code: 'CUS_shared' }, ...overrides };
 }
 function fixture(role = 'owner') {
-  const id = `ws_${++sequence}`, user = `usr_${sequence}`, session = `sess_${sequence}`, csrf = `csrf_${sequence}`;
+  const id = `ws_${++sequence}`, user = sharedAuth.userId;
   const now = new Date().toISOString();
   db.run('INSERT INTO workspaces (id,name,created_at) VALUES (?,?,?)', [id, 'Billing test', now]);
-  db.run('INSERT INTO users (id,email,password_hash,created_at) VALUES (?,?,?,?)', [user, `${user}@example.com`, 'unused', now]);
   db.run('INSERT INTO memberships (workspace_id,user_id,role) VALUES (?,?,?)', [id, user, role]);
-  db.run('INSERT INTO web_sessions (id,user_id,csrf_secret,expires_at) VALUES (?,?,?,?)', [session, user, csrf, new Date(Date.now()+86400000).toISOString()]);
-  return { id, headers: { Cookie: `session_id=${session}; _csrf=${csrf}`, 'X-CSRF-Token': csrf, 'Content-Type': 'application/json' } };
+  return { id, headers: sharedAuth.headers };
 }
 function checkout(workspace) {
   const reference = `ref_${++sequence}`, now = new Date().toISOString();
@@ -56,6 +57,22 @@ test.before(async () => {
   server = http.createServer(handleRequest);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
+  const reg = await registerVerified(base, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'billing-owner@example.invalid', password: 'Password123!', workspaceName: 'Billing owner' })
+  });
+  assert.strictEqual(reg.status, 201);
+  const regBody = await reg.json();
+  const cookies = new Map();
+  for (const value of reg.headers.getSetCookie()) {
+    const pair = value.split(';')[0], at = pair.indexOf('=');
+    if (at > 0) cookies.set(pair.slice(0, at).trim(), pair.slice(at + 1).trim());
+  }
+  sharedAuth = {
+    userId: regBody.user.id,
+    headers: { Cookie: `session_id=${cookies.get('session_id')}; _csrf=${cookies.get('_csrf')}`,
+      'X-CSRF-Token': cookies.get('_csrf'), 'Content-Type': 'application/json' }
+  };
   globalThis.fetch = async (url, options = {}) => {
     assert.ok(url.startsWith('https://api.paystack.co/'), 'Unexpected external network request');
     const path = new URL(url).pathname;

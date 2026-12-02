@@ -32,6 +32,9 @@ function createMockElement(tag, id = '') {
     removeAttribute: () => {},
     matches: () => false,
     closest: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    contains: () => false,
     listeners: {},
     addEventListener(event, cb) {
       this.listeners[event] = cb;
@@ -57,6 +60,7 @@ function createMockDOM() {
   const document = {
     cookie: '',
     visibilityState: 'visible',
+    documentElement: createMockElement('html'),
     getElementById(id) {
       if (!elements[id]) {
         elements[id] = createMockElement('div', id);
@@ -86,7 +90,14 @@ function createMockDOM() {
       }
       elements['window'].listeners[event] = cb;
     },
-    location: { href: '', hash: '' }
+    matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }),
+    history: {
+      replaceState(_state, _title, url) {
+        const hash = String(url || '').indexOf('#');
+        window.location.hash = hash >= 0 ? String(url).slice(hash) : '';
+      }
+    },
+    location: { href: '', hash: '', pathname: '/app', search: '' }
   };
 
   const localStorage = {
@@ -99,6 +110,7 @@ function createMockDOM() {
     document,
     window,
     localStorage,
+    sessionStorage: localStorage,
     elements,
     store
   };
@@ -110,6 +122,10 @@ test('frontend: getSelectedBroadcastForTarget prioritization and logout secrets 
     document,
     window,
     localStorage,
+    sessionStorage: localStorage,
+    location: window.location,
+    AbortController,
+    clearTimeout: () => {},
     console,
     setTimeout: () => {},
     setInterval: () => {},
@@ -192,7 +208,7 @@ test('frontend: getSelectedBroadcastForTarget prioritization and logout secrets 
 test('frontend: billing fails closed without server entitlements and never offers a second active checkout', async () => {
   const dom = createMockDOM();
   let requests = 0;
-  const context = vm.createContext({ ...dom, console, URL, URLSearchParams,
+  const context = vm.createContext({ ...dom, location: dom.window.location, sessionStorage: dom.sessionStorage || dom.localStorage, AbortController, clearTimeout: () => {}, console, URL, URLSearchParams,
     setTimeout: () => {}, clearTimeout: () => {}, setInterval: () => {},
     fetch: async () => { requests++; return { ok: true, text: async () => '{}' }; }
   });
@@ -217,7 +233,7 @@ test('frontend: billing fails closed without server entitlements and never offer
 
 test('frontend: verified expired payment does not falsely announce active Pro', async () => {
   const dom = createMockDOM();
-  const context = vm.createContext({ ...dom, console, URL, URLSearchParams,
+  const context = vm.createContext({ ...dom, location: dom.window.location, sessionStorage: dom.sessionStorage || dom.localStorage, AbortController, clearTimeout: () => {}, console, URL, URLSearchParams,
     setTimeout: () => {}, clearTimeout: () => {}, setInterval: () => {},
     fetch: async () => ({ ok: true, text: async () => JSON.stringify({ verified: true, entitlement: { canStream: false } }) })
   });
@@ -231,7 +247,7 @@ test('frontend: verified expired payment does not falsely announce active Pro', 
 
 test('frontend: compact auth modes preserve workspace fields and disable unavailable account controls', () => {
   const { document, window, localStorage } = createMockDOM();
-  const context = vm.createContext({ document, window, localStorage, console, URL, URLSearchParams });
+  const context = vm.createContext({ document, window, localStorage, sessionStorage: localStorage, location: window.location, AbortController, clearTimeout: () => {}, console, URL, URLSearchParams });
   vm.runInContext(fs.readFileSync(appJsPath, 'utf8'), context);
   const auth0 = document.getElementById('auth0-auth-button');
   const google = document.getElementById('google-auth-button');
@@ -268,7 +284,7 @@ test('frontend: compact auth modes preserve workspace fields and disable unavail
 
 test('frontend: magic link, OTP and two-factor panels use semantic single-code inputs and config gates', () => {
   const { document, window, localStorage } = createMockDOM();
-  const context = vm.createContext({ document, window, localStorage, console, URL, URLSearchParams });
+  const context = vm.createContext({ document, window, localStorage, sessionStorage: localStorage, location: window.location, AbortController, clearTimeout: () => {}, console, URL, URLSearchParams });
   const html = fs.readFileSync(appJsPath.replace('app.js', 'app.html'), 'utf8');
   assert.match(html, /id="auth-otp-code"[^>]*inputmode="numeric"[^>]*autocomplete="one-time-code"[^>]*maxlength="6"/);
   assert.match(html, /id="auth-two-factor-code"[^>]*inputmode="numeric"/);
@@ -302,6 +318,10 @@ test('frontend: isUserInteracting checks and thumbnail constraints', () => {
     document,
     window,
     localStorage,
+    sessionStorage: localStorage,
+    location: window.location,
+    AbortController,
+    clearTimeout: () => {},
     console,
     setTimeout: () => {},
     setInterval: () => {},
@@ -397,6 +417,10 @@ test('frontend: setActiveView updates hash and view state', () => {
     document,
     window,
     localStorage,
+    sessionStorage: localStorage,
+    location: window.location,
+    AbortController,
+    clearTimeout: () => {},
     console,
     setTimeout: () => {},
     setInterval: () => {},
@@ -508,7 +532,7 @@ test('frontend copy separates destination permission from encoder and broadcast 
 
 function youtubeCardContext(destination = {}) {
   const dom = createMockDOM();
-  const context = vm.createContext({ ...dom, console, URL, URLSearchParams,
+  const context = vm.createContext({ ...dom, location: dom.window.location, sessionStorage: dom.sessionStorage || dom.localStorage, AbortController, clearTimeout: () => {}, console, URL, URLSearchParams,
     setTimeout: () => {}, clearTimeout: () => {}, setInterval: () => {},
     fetch: async () => ({ ok: true, text: async () => '{}' })
   });

@@ -8,13 +8,16 @@ const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8'
 function portal({ blocked = false, failed = false, connected = true } = {}) {
   function element() {
     return {
-      style: {}, children: [], textContent: '', classList: { add() {}, remove() {}, toggle() {} },
+      style: {}, children: [], textContent: '', dataset: {}, classList: { add() {}, remove() {}, toggle() {} },
       appendChild(child) { this.children.push(child); },
       set innerHTML(value) { this.children = []; this.html = value; },
       get innerHTML() { return this.html || ''; },
       setAttribute() {},
       removeAttribute() {},
       querySelector() { return null; },
+      querySelectorAll() { return []; },
+      contains() { return false; },
+      closest() { return null; },
       addEventListener() {}
     };
   }
@@ -24,6 +27,7 @@ function portal({ blocked = false, failed = false, connected = true } = {}) {
   const popup = { opener: {}, closed: false, location: {}, close() { this.closed = true; } };
   const document = {
     visibilityState: 'visible',
+    documentElement: element(),
     querySelectorAll() { return []; },
     getElementById(id) {
       if (!nodes.has(id)) nodes.set(id, element());
@@ -35,6 +39,8 @@ function portal({ blocked = false, failed = false, connected = true } = {}) {
   };
   const window = {
     location: { href: '/app' },
+    matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }),
+    localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
     open(url, target) {
       order.push('open');
       assert.equal(url, 'about:blank');
@@ -44,7 +50,7 @@ function portal({ blocked = false, failed = false, connected = true } = {}) {
     addEventListener(name, handler) { events[name] = handler; }
   };
   let requests = 0;
-  const context = vm.createContext({ document, window, location: new URL('http://portal.test/app'), sessionStorage: { getItem() { return null; } }, URL, URLSearchParams, clearTimeout() {}, setTimeout() {}, setInterval() {}, async mockApi(method, path) {
+  const context = vm.createContext({ document, window, AbortController, location: new URL('http://portal.test/app'), sessionStorage: { getItem() { return null; } }, URL, URLSearchParams, clearTimeout() {}, setTimeout() {}, setInterval() {}, async mockApi(method, path) {
     requests++;
     order.push('api');
     if (method === 'POST') {
@@ -170,8 +176,10 @@ function billingReturnPortal({ authenticated = true, workspaceId = 'ws-2', resul
   const p = portal();
   const stored = new Map();
   p.window.sessionStorage = { getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key) };
-  p.window.location = new URL(`http://portal.test/app?billing=return&workspaceId=${workspaceId}&reference=test-reference#workspace`);
-  p.window.history = { replaceState(_state, _title, url) { p.window.location = new URL(url, p.window.location); } };
+  const initialLocation = new URL(`http://portal.test/app?billing=return&workspaceId=${workspaceId}&reference=test-reference#workspace`);
+  p.context.location = initialLocation;
+  Object.defineProperty(p.window, 'location', { get: () => p.context.location, set: value => { p.context.location = value; }, configurable: true });
+  p.window.history = { replaceState(_state, _title, url) { p.context.location = new URL(url, p.context.location); } };
   const requests = [];
   p.context.testAuthenticated = authenticated;
   p.context.billingApi = async (method, path, body) => {

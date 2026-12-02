@@ -41,7 +41,7 @@ test('portal serves fixed public brand and font assets with correct content type
   }
   assert.match(license, /SIL OPEN FONT LICENSE Version 1\.1/);
   const portal = await fetch(`${base}/app`);
-  assert.equal(portal.headers.get('content-security-policy'), "default-src 'self' 'unsafe-inline' 'unsafe-eval';");
+  assert.equal(portal.headers.get('content-security-policy'), "default-src 'self' 'unsafe-inline' 'unsafe-eval'; connect-src 'self' https://o4512528699752448.ingest.de.sentry.io; worker-src 'self' blob:;");
   const portalHtml = await portal.text();
   assert.doesNotMatch(portalHtml, /\b(?:src|href)=["']https?:\/\/fonts\.(?:googleapis|gstatic)\.com/);
   const fontScript = portalHtml.match(/<script id="portal-fonts-init">([^]*?)<\/script>/)?.[1];
