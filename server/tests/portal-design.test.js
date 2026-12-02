@@ -45,6 +45,19 @@ test('Stitch themes: both palettes and the shader remain available', () => {
   assert.match(js, /ANIMATION_258_SOURCE_SHA256 = '[a-f0-9]{64}'/);
 });
 
+test('theme parity: dark changes colors but shares light layout geometry and breakpoints', () => {
+  const darkTheme = css.match(/:root:where\(\[data-theme="dark"\]\)\s*\{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(darkTheme);
+  for (const token of ['page-gutter', 'card-radius', 'control-radius', 'sidebar-padding', 'nav-padding']) {
+    assert.doesNotMatch(darkTheme, new RegExp(`--${token}\\s*:`), `${token} must be shared across themes`);
+  }
+  const tablet = css.match(/@media\s*\(max-width:\s*900px\)\s*\{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(tablet);
+  assert.match(tablet, /\.subscription-hero\s*\{/);
+  assert.match(tablet, /\.subscription-price-panel\s*\{/);
+  assert.doesNotMatch(tablet, /data-theme/);
+});
+
 function themeHarness({ saved = null, dark = false, storageBlocked = false } = {}) {
   const attributes = () => ({
     attrs: {}, callbacks: {}, listeners: {},

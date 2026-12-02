@@ -3013,6 +3013,7 @@ function invitationExpiryCopy(invitation) {
   if (!Number.isFinite(at)) return 'Expiry date unavailable.';
   const days = Math.ceil((at - Date.now()) / 86_400_000);
   if (days <= 0) return 'Expired.';
+  if (days > 14) return `Expires on ${new Date(at).toISOString().slice(0, 10)}.`;
   return days === 1 ? 'Expires in 1 day.' : `Expires in ${days} days.`;
 }
 

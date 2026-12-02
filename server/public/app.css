@@ -62,7 +62,9 @@
   --avatar-color: #ffffff;
 }
 
-/* Exact palettes from the approved light and current dark Stitch exports. */
+/* Theme parity follows the approved light portal layout (Stitch
+   8643902531629831640 / d5b1e53e4e8e46a2ad73b80de223014d): dark mode changes
+   color treatment only; spacing, radii, and responsive breakpoints stay shared. */
 :root:where([data-theme="dark"]) {
     --bg-deep: #0f141a;
     --bg-base: #0f141a;
@@ -98,13 +100,8 @@
     --shadow-md: none;
     --shadow-lg: 0 18px 40px rgba(0, 0, 0, 0.16);
     --color-scheme: dark;
-    --page-gutter: 40px;
-    --card-radius: 12px;
-    --control-radius: 8px;
     --sidebar-surface: #0a0f14;
     --active-nav-shadow: 0 0 15px rgba(255, 85, 0, 0.35);
-    --sidebar-padding: 16px;
-    --nav-padding: 16px;
     --auth-fallback: linear-gradient(#0a0f14, #171c22);
     --avatar-surface: var(--surface-high);
     --avatar-color: var(--primary);
@@ -1269,8 +1266,8 @@ body:has(#auth-view:not([style*="display: none"]):not([style*="display:none"])) 
 .billing-return-notice > div:first-child { display: grid; gap: 5px; }
 .billing-return-notice .panel-actions { margin-top: 12px; }
 @media (max-width: 900px) {
-  :root[data-theme="dark"] .subscription-hero { grid-template-columns: minmax(0, 1fr); }
-  :root[data-theme="dark"] .subscription-price-panel { text-align: left; }
+  .subscription-hero { grid-template-columns: minmax(0, 1fr); }
+  .subscription-price-panel { text-align: left; }
 }
 @media (max-width: 720px) {
   .subscription-hero { grid-template-columns: minmax(0, 1fr); gap: 18px; }
@@ -3312,6 +3309,13 @@ body:has(#portal-loading:not([hidden])) .portal-backdrop {
 .role-chip.role-finance { border-color: var(--line); background: var(--blue-soft); color: var(--blue); }
 .member-actions { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
 .btn-small { min-height: 34px; padding: 6px 12px; font-size: 12.5px; }
+.member-actions .btn {
+  border: 1px solid var(--line);
+  background: var(--bg-panel);
+}
+.member-actions .btn:hover:not(:disabled) { border-color: var(--line-strong); }
+.member-actions .btn:last-child { color: var(--red); }
+.member-actions .btn:last-child:hover:not(:disabled) { border-color: var(--red); }
 .invitation-card { display: grid; gap: 10px; }
 .invitation-card h3 { margin: 0; font-family: var(--display-font); font-size: 18px; }
 @media (max-width: 720px) {
