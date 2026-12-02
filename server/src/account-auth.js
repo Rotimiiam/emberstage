@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { betterAuth } from 'better-auth';
 import { verifyPassword } from 'better-auth/crypto';
-import { genericOAuth, admin, twoFactor, magicLink, emailOTP, multiSession, haveIBeenPwned, captcha } from 'better-auth/plugins';
+import { genericOAuth, admin, twoFactor, magicLink, emailOTP, multiSession, haveIBeenPwned, captcha,
+  organization, createAccessControl } from 'better-auth/plugins';
 import { getOAuthState, getSessionFromCtx } from 'better-auth/api';
 import { betterFetch } from '@better-fetch/fetch';
 import { createRemoteJWKSet, customFetch } from 'jose';
@@ -238,7 +239,65 @@ function buildAuthPlugins({ genericProviders, google, transport, settings, origi
     ...(settings.AUTH_HIBP_ENABLED ? [haveIBeenPwned()] : []),
     ...(turnstileConfigured(settings)
       ? [captcha({ provider: 'cloudflare-turnstile', secretKey: settings.TURNSTILE_SECRET_KEY })] : []),
+    organizationPlugin({ settings, origin }),
   ];
+}
+
+// Workspace membership roles are the existing application roles. The plugin
+// must never introduce its own owner/admin/member defaults: memberships.role is
+// constrained to these three values and workspaces are provisioned atomically
+// by our own signup transaction, so public organization creation stays closed.
+const workspaceAccess = createAccessControl({
+  workspace: ['read', 'update'],
+  member: ['read', 'create', 'update', 'delete'],
+  invitation: ['create', 'cancel'],
+  billing: ['read', 'manage'],
+  device: ['read', 'manage'],
+  stream: ['read', 'manage'],
+});
+const workspaceRoles = {
+  owner: workspaceAccess.newRole({
+    workspace: ['read', 'update'], member: ['read', 'create', 'update', 'delete'],
+    invitation: ['create', 'cancel'], billing: ['read', 'manage'],
+    device: ['read', 'manage'], stream: ['read', 'manage'],
+  }),
+  operator: workspaceAccess.newRole({
+    workspace: ['read'], member: ['read'], device: ['read', 'manage'], stream: ['read', 'manage'],
+  }),
+  finance: workspaceAccess.newRole({
+    workspace: ['read'], member: ['read'], billing: ['read', 'manage'],
+  }),
+};
+
+function organizationPlugin({ settings, origin }) {
+  return organization({
+    ac: workspaceAccess,
+    roles: workspaceRoles,
+    creatorRole: 'owner',
+    allowUserToCreateOrganization: false,
+    invitationExpiresIn: 60 * 60 * 24 * 7,
+    schema: {
+      organization: { modelName: 'workspaces', fields: { createdAt: 'created_at' } },
+      member: { modelName: 'memberships', fields: {
+        organizationId: 'workspace_id', userId: 'user_id', createdAt: 'created_at',
+      } },
+      invitation: { modelName: 'auth_invitation', fields: {
+        organizationId: 'workspace_id', inviterId: 'inviter_id',
+        expiresAt: 'expires_at', createdAt: 'created_at',
+      } },
+      session: { fields: { activeOrganizationId: 'active_organization_id' } },
+    },
+    async sendInvitationEmail(data) {
+      await sendEmail({
+        to: data.email,
+        subject: `You are invited to ${data.organization.name} on Emberstage`,
+        text: `${data.inviter.user.name || data.inviter.user.email} invited you to join `
+          + `${data.organization.name} on Emberstage.\n\n`
+          + `Open ${origin}/app#invite=${encodeURIComponent(data.id)} to accept the invitation. `
+          + `The invitation expires in seven days.`,
+      });
+    },
+  });
 }
 
 async function createUserWithLegacyFields({ data, context, databaseHooks, transactionalProvisioning }) {

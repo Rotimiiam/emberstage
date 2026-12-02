@@ -21,10 +21,16 @@ function normalizeEmail(value) {
 
 // Only original columns are included, so additive auth columns cannot hide
 // a change to an existing password, flag, device, provider or business row.
-function snapshot(connection) {
-  return tables(connection).filter(name => !name.startsWith('auth_')).map(name => {
-    const columns = connection.prepare(`PRAGMA table_info(${quote(name)})`).all().map(c => c.name)
-      .filter(c => name !== 'users' || !c.startsWith('auth_'));
+// When a baseline shape is supplied, only columns that existed at collection
+// time are compared: adding a column is not a change to preserved data, but
+// every pre-existing column and row count must still match exactly.
+function snapshot(connection, baseline) {
+  const shape = baseline || tables(connection).filter(name => !name.startsWith('auth_')).map(name => ({
+    name,
+    columns: connection.prepare(`PRAGMA table_info(${quote(name)})`).all().map(c => c.name)
+      .filter(c => name !== 'users' || !c.startsWith('auth_'))
+  }));
+  return shape.map(({ name, columns }) => {
     const rows = connection.prepare(`SELECT ${columns.map(quote).join(',')} FROM ${quote(name)}`).all();
     const encoded = rows.map(row => JSON.stringify(columns.map(c => row[c]))).sort();
     return { name, columns, digest: digest(encoded), count: rows.length };
@@ -116,7 +122,7 @@ export function migrateAuthDatabase(connection, { acceptWebReauth = false } = {}
       const id = 'baa_' + crypto.createHash('sha256').update(`${account.provider}\0${account.subject}`).digest('hex');
       insert.run(id, account.subject, account.provider, account.userId, account.issuer, account.password, account.createdAt, now);
     }
-    if (digest(snapshot(connection)) !== result.legacyDigest || connection.prepare('PRAGMA foreign_key_check').all().length) {
+    if (digest(snapshot(connection, data.preserved)) !== result.legacyDigest || connection.prepare('PRAGMA foreign_key_check').all().length) {
       deny('AUTH_MIGRATION_PRESERVATION_FAILED');
     }
     connection.prepare(`INSERT INTO auth_migration VALUES(1,?,?,?,?,?)`).run(AUTH_SCHEMA_VERSION,

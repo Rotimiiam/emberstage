@@ -43,7 +43,10 @@ function fixture() {
   return db;
 }
 const originalRows = db => Object.fromEntries(['users','workspaces','memberships','devices','device_sessions','provider_connections','audit_records','web_sessions','google_identities','account_identities']
-  .map(name => [name, db.prepare(name === 'users' ? 'SELECT id,email,password_hash,has_password,email_verification_required,email_verified_at,created_at FROM users ORDER BY id' : `SELECT * FROM ${name}`).all()]));
+  .map(name => [name, db.prepare(name === 'users' ? 'SELECT id,email,password_hash,has_password,email_verification_required,email_verified_at,created_at FROM users ORDER BY id'
+    : name === 'memberships' ? 'SELECT user_id,workspace_id,role FROM memberships ORDER BY user_id,workspace_id'
+    : name === 'workspaces' ? 'SELECT id,name FROM workspaces ORDER BY id'
+    : `SELECT * FROM ${name}`).all()]));
 const schema = db => db.prepare('SELECT name,sql FROM sqlite_master ORDER BY name').all();
 
 test('read-only plan exposes counts/digest only and leaves all rows/schema unchanged', () => {

@@ -49,8 +49,8 @@ async function seed(database, { pending = false, legacy = false } = {}) {
     'u_synthetic', 'MixedCase@example.invalid', '', pending ? 1 : 0, now, 'Synthetic', 'mixedcase@example.invalid', now);
   database.prepare(`INSERT INTO auth_accounts(id,account_id,provider_id,user_id,issuer,password,created_at,updated_at)
     VALUES ('a_synthetic','u_synthetic','credential','u_synthetic','emberstage',?,?,?)`).run(hash, now, now);
-  database.prepare("INSERT INTO workspaces VALUES ('w_synthetic','Synthetic',?)").run(now);
-  database.exec("INSERT INTO memberships VALUES ('w_synthetic','u_synthetic','owner')");
+  database.prepare("INSERT INTO workspaces (id,name,created_at) VALUES ('w_synthetic','Synthetic',?)").run(now);
+  database.exec("INSERT INTO memberships (workspace_id,user_id,role) VALUES ('w_synthetic','u_synthetic','owner')");
   return password;
 }
 const req = (cookie = '', url = '/') => ({ method: 'GET', url, headers: { origin, cookie } });

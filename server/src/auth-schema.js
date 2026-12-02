@@ -97,7 +97,53 @@ export function createAuthSchema(connection) {
       framework_version TEXT NOT NULL, migrated_at TEXT NOT NULL,
       legacy_digest TEXT NOT NULL, session_cutover TEXT NOT NULL CHECK(session_cutover = 'web-reauth')
     );
+    CREATE TABLE IF NOT EXISTS auth_invitation (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      email TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('owner', 'operator', 'finance')),
+      status TEXT NOT NULL DEFAULT 'pending',
+      expires_at TEXT NOT NULL,
+      inviter_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_auth_invitation_workspace ON auth_invitation(workspace_id);
+    CREATE INDEX IF NOT EXISTS idx_auth_invitation_email ON auth_invitation(email);
   `);
+  addOrganizationColumns(connection);
+}
+
+// Maps the pinned organization plugin onto the existing application tables:
+// organization -> workspaces, member -> memberships, invitation -> auth_invitation.
+// Purely additive; the composite membership key and the workspace/subscription
+// rows created by the atomic signup transaction are left intact.
+function addOrganizationColumns(connection) {
+  const workspaceColumns = new Set(connection.prepare('PRAGMA table_info(workspaces)').all().map(c => c.name));
+  for (const definition of ['slug TEXT', 'logo TEXT', 'metadata TEXT']) {
+    if (!workspaceColumns.has(definition.split(' ')[0])) connection.exec(`ALTER TABLE workspaces ADD COLUMN ${definition}`);
+  }
+  const memberColumns = new Set(connection.prepare('PRAGMA table_info(memberships)').all().map(c => c.name));
+  for (const definition of ['id TEXT', 'created_at TEXT']) {
+    if (!memberColumns.has(definition.split(' ')[0])) connection.exec(`ALTER TABLE memberships ADD COLUMN ${definition}`);
+  }
+  connection.exec(`
+    UPDATE workspaces SET slug = id WHERE slug IS NULL OR slug = '';
+    UPDATE memberships SET id = 'mem_' || workspace_id || '_' || user_id WHERE id IS NULL OR id = '';
+  `);
+  if (workspaceColumns.has('created_at')) {
+    connection.exec(`
+      UPDATE memberships SET created_at = (SELECT created_at FROM workspaces WHERE workspaces.id = memberships.workspace_id)
+      WHERE created_at IS NULL;
+    `);
+  }
+  connection.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_workspaces_slug ON workspaces(slug);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_memberships_id ON memberships(id);
+  `);
+  const sessionColumns = new Set(connection.prepare('PRAGMA table_info(auth_sessions)').all().map(c => c.name));
+  if (sessionColumns.size && !sessionColumns.has('active_organization_id')) {
+    connection.exec('ALTER TABLE auth_sessions ADD COLUMN active_organization_id TEXT');
+  }
 }
 
 export function assertAuthReady(connection) {
