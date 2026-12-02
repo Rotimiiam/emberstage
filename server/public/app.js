@@ -3262,6 +3262,182 @@ async function confirmEmail() {
   }
 }
 
+
+async function submitModalYoutubeCreate(form) {
+  const targetId = form.dataset.targetId;
+  state.selectedYoutubeTargetId = targetId;
+  await handleCreateBroadcast(form);
+  if (state.ui.modal.open) {
+    const t = state.providerTargets.find((item) => item.id === targetId);
+    if (t) openPortalFormModal(t.name, 'YouTube channel', renderYoutubeChannelModalBody(t, 'select'));
+  }
+}
+
+async function submitModalYoutubeSelect(form) {
+  const targetId = form.dataset.targetId;
+  const broadcastId = String(new FormData(form).get('broadcastId') || '').trim();
+  if (!broadcastId) return;
+  await handleSelectBroadcast(targetId, broadcastId);
+  if (state.ui.modal.open) closeModal(true);
+}
+
+async function submitModalYoutubeUpdate(form) {
+  const targetId = form.dataset.targetId;
+  state.selectedYoutubeTargetId = targetId;
+  await handleUpdateBroadcast(form);
+  if (state.ui.modal.open) closeModal(true);
+}
+
+async function submitModalFacebookMetadata(form) {
+  const targetId = form.dataset.targetId;
+  const fd = new FormData(form);
+  setBusy(`fb-meta-${targetId}`, true);
+  try {
+    await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${targetId}/metadata`, {
+      title: String(fd.get('title') || ''),
+      description: String(fd.get('description') || '')
+    });
+    await refreshWorkspaceAfterMutation('channels', 'Facebook destination details saved.');
+    if (state.ui.modal.open) closeModal(true);
+  } catch (error) {
+    setStatus(`channel-modal-${targetId}`, 'danger', apiErrorMessage(error));
+    const t = state.providerTargets.find((item) => item.id === targetId);
+    if (t && state.ui.modal.open) openChannelModal('facebook', targetId);
+  } finally { setBusy(`fb-meta-${targetId}`, false); }
+}
+
+async function submitModalCustomTarget(form) {
+  const targetId = form.dataset.targetId;
+  const fd = new FormData(form);
+  const payload = {
+    name: String(fd.get('name') || '').trim(),
+    stream_url: String(fd.get('stream_url') || '').trim()
+  };
+  const streamKey = String(fd.get('stream_key') || '').trim();
+  if (streamKey) payload.stream_key = streamKey;
+  setBusy(`custom-edit-${targetId}`, true);
+  try {
+    await apiCall('PUT', `/api/workspaces/${state.activeWorkspaceId}/streams/custom-targets/${targetId}`, payload);
+    await refreshWorkspaceAfterMutation('custom-targets', 'Custom RTMP destination updated.');
+    if (state.ui.modal.open) closeModal(true);
+  } catch (error) {
+    setStatus(`custom-modal-${targetId}`, 'danger', apiErrorMessage(error));
+    if (state.ui.modal.open) openCustomTargetModal(targetId);
+  } finally { setBusy(`custom-edit-${targetId}`, false); }
+}
+
+async function submitModalBulkTitles(form) {
+  const fd = new FormData(form);
+  const title = String(fd.get('title') || '').trim();
+  const description = String(fd.get('description') || '').trim();
+  const ids = fd.getAll('targetIds').map(String);
+  if (!title || !ids.length) return;
+  setBusy('bulk-titles', true);
+  try {
+    for (const id of ids) {
+      const t = state.providerTargets.find((item) => item.id === id);
+      if (!t) continue;
+      if (t.provider === 'facebook') {
+        await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${id}/metadata`, { title, description });
+      } else if (t.provider === 'youtube') {
+        const dest = findDestinationById(id);
+        if (dest?.broadcast) {
+          await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${id}/broadcasts/update`, {
+            title, description,
+            privacyStatus: dest.broadcast.privacyStatus || 'private',
+            latencyPreference: dest.broadcast.latencyPreference || 'normal'
+          });
+        }
+      }
+    }
+    await refreshWorkspaceAfterMutation('channels', 'Stream details updated across selected channels.');
+    if (state.ui.modal.open) closeModal(true);
+  } catch (error) {
+    setStatus('bulk-titles-modal', 'danger', apiErrorMessage(error));
+    if (state.ui.modal.open) openBulkTitlesModal();
+  } finally { setBusy('bulk-titles', false); }
+}
+
+const SUBMIT_HANDLERS = {
+  'pairing-code-form': handleGeneratePairingCode,
+  'custom-target-form': handleCreateCustomTarget,
+  'youtube-create-form': handleCreateBroadcast,
+  'youtube-update-form': handleUpdateBroadcast,
+  'youtube-bulk-form': handleBulkUpdate,
+  'modal-youtube-create-form': submitModalYoutubeCreate,
+  'modal-youtube-select-form': submitModalYoutubeSelect,
+  'modal-youtube-update-form': submitModalYoutubeUpdate,
+  'modal-facebook-metadata-form': submitModalFacebookMetadata,
+  'modal-custom-target-form': submitModalCustomTarget,
+  'modal-bulk-titles-form': submitModalBulkTitles
+};
+
+const CLICK_HANDLERS = {
+  'copy-ingest-server': () => copyText(state.setup.ingestServer, 'RTMP URL copied.', 'encoder'),
+  'toggle-new-key-visibility': () => {
+    if (!state.ingestCredentials) return;
+    state.ingestCredentials.revealed = !state.ingestCredentials.revealed;
+    renderEncoderPanel();
+  },
+  'copy-new-key': () => { if (state.ingestCredentials) copyText(state.ingestCredentials.streamKey, 'New OBS key copied.', 'encoder'); },
+  'dismiss-new-key': () => { state.ingestCredentials = null; renderEncoderPanel(); },
+  'rotate-ingest-key': (b) => handleRotateIngestKey(b.dataset.deviceId),
+  'revoke-device': (b) => handleRevokeDevice(b.dataset.deviceId),
+  'select-device': (b) => { state.selectedDeviceId = b.dataset.deviceId; renderEncoderPanel(); renderDevicesPanel(); },
+  'copy-link-code': () => { if (state.linkCode) copyText(state.linkCode.code, 'Pairing code copied.', 'devices'); },
+  'connect-provider': (b) => handleConnectProvider(b.dataset.provider),
+  'disconnect-provider': (b) => handleDisconnectProvider(b.dataset.provider),
+  'delete-custom-target': (b) => handleDeleteCustomTarget(b.dataset.targetId),
+  'open-channel-modal': (b) => openChannelModal(b.dataset.provider, b.dataset.targetId),
+  'open-custom-modal': (b) => openCustomTargetModal(b.dataset.targetId),
+  'open-bulk-titles-modal': () => openBulkTitlesModal(),
+  'toggle-all-targets': () => handleToggleAllTargets(),
+  'open-view': (b) => setActiveView(b.dataset.view),
+  'refresh-broadcasts': (b) => ensureYoutubeBroadcasts(b.dataset.targetId, { force: true }),
+  'select-broadcast': (b) => handleSelectBroadcast(b.dataset.targetId, b.dataset.broadcastId),
+  'upload-thumbnail': (b) => handleUploadThumbnail(b.dataset.targetId),
+  'transition-broadcast': (b) => handleTransitionBroadcast(b.dataset.targetId, b.dataset.status),
+  'billing-checkout': () => handleBillingCheckout(),
+  'billing-portal': () => handleBillingPortal(),
+  'billing-manual-retry': async () => {
+    setBusy('billing-verify', true);
+    try { await verifyBillingReturn({ manualOnly: true }); }
+    finally { setBusy('billing-verify', false); }
+  },
+  'billing-dismiss-return': () => {
+    if (state.billing.returnFlow?.checking) return;
+    clearBillingReturnFlow(); clearStatus('billing'); renderSubscriptionPanel();
+  }
+};
+
+async function handleModalYtMode(button) {
+  const t = state.providerTargets.find((item) => item.id === button.dataset.targetId);
+  if (t) openPortalFormModal(t.name, 'YouTube channel', renderYoutubeChannelModalBody(t, button.dataset.mode));
+}
+
+async function handleModalRefreshBroadcasts(button) {
+  const targetId = button.dataset.targetId;
+  await ensureYoutubeBroadcasts(targetId, { force: true });
+  const t = state.providerTargets.find((item) => item.id === targetId);
+  if (t && state.ui.modal.open) openPortalFormModal(t.name, 'YouTube channel', renderYoutubeChannelModalBody(t, 'select'));
+}
+
+async function handleSelectYoutubeTargetButton(button) {
+  state.selectedYoutubeTargetId = button.dataset.targetId;
+  setBusy('youtube-target', true);
+  try {
+    await ensureYoutubeBroadcasts(state.selectedYoutubeTargetId, { silent: true });
+    hydrateDraftsFromBroadcast(selectedYoutubeBroadcast());
+    renderYouTubeStudio();
+  } finally { setBusy('youtube-target', false); }
+}
+
+const CLICK_ASYNC_HANDLERS = {
+  'modal-yt-mode': handleModalYtMode,
+  'modal-refresh-broadcasts': handleModalRefreshBroadcasts,
+  'select-youtube-target': handleSelectYoutubeTargetButton
+};
+
 function setupEventListeners() {
   if (state.listenersBound) return;
   state.listenersBound = true;
@@ -3441,226 +3617,23 @@ function setupEventListeners() {
   });
 
   document.addEventListener('submit', (event) => {
-    if (event.target.id === 'pairing-code-form') {
-      event.preventDefault();
-      handleGeneratePairingCode(event.target);
-    }
-    if (event.target.id === 'custom-target-form') {
-      event.preventDefault();
-      handleCreateCustomTarget(event.target);
-    }
-    if (event.target.id === 'youtube-create-form') {
-      event.preventDefault();
-      handleCreateBroadcast(event.target);
-    }
-    if (event.target.id === 'youtube-update-form') {
-      event.preventDefault();
-      handleUpdateBroadcast(event.target);
-    }
-    if (event.target.id === 'youtube-bulk-form') {
-      event.preventDefault();
-      handleBulkUpdate(event.target);
-    }
-    if (event.target.id === 'modal-youtube-create-form') {
-      event.preventDefault();
-      (async () => {
-        const targetId = event.target.dataset.targetId;
-        state.selectedYoutubeTargetId = targetId;
-        await handleCreateBroadcast(event.target);
-        if (state.ui.modal.open) {
-          const t = state.providerTargets.find((item) => item.id === targetId);
-          if (t) openPortalFormModal(t.name, 'YouTube channel', renderYoutubeChannelModalBody(t, 'select'));
-        }
-      })();
-    }
-    if (event.target.id === 'modal-youtube-select-form') {
-      event.preventDefault();
-      (async () => {
-        const targetId = event.target.dataset.targetId;
-        const broadcastId = String(new FormData(event.target).get('broadcastId') || '').trim();
-        if (!broadcastId) return;
-        await handleSelectBroadcast(targetId, broadcastId);
-        if (state.ui.modal.open) closeModal(true);
-      })();
-    }
-    if (event.target.id === 'modal-youtube-update-form') {
-      event.preventDefault();
-      (async () => {
-        const targetId = event.target.dataset.targetId;
-        state.selectedYoutubeTargetId = targetId;
-        await handleUpdateBroadcast(event.target);
-        if (state.ui.modal.open) closeModal(true);
-      })();
-    }
-    if (event.target.id === 'modal-facebook-metadata-form') {
-      event.preventDefault();
-      (async () => {
-        const targetId = event.target.dataset.targetId;
-        const fd = new FormData(event.target);
-        setBusy(`fb-meta-${targetId}`, true);
-        try {
-          await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${targetId}/metadata`, {
-            title: String(fd.get('title') || ''),
-            description: String(fd.get('description') || '')
-          });
-          await refreshWorkspaceAfterMutation('channels', 'Facebook destination details saved.');
-          if (state.ui.modal.open) closeModal(true);
-        } catch (error) {
-          setStatus(`channel-modal-${targetId}`, 'danger', apiErrorMessage(error));
-          const t = state.providerTargets.find((item) => item.id === targetId);
-          if (t && state.ui.modal.open) openChannelModal('facebook', targetId);
-        } finally {
-          setBusy(`fb-meta-${targetId}`, false);
-        }
-      })();
-    }
-    if (event.target.id === 'modal-custom-target-form') {
-      event.preventDefault();
-      (async () => {
-        const targetId = event.target.dataset.targetId;
-        const fd = new FormData(event.target);
-        const payload = {
-          name: String(fd.get('name') || '').trim(),
-          stream_url: String(fd.get('stream_url') || '').trim()
-        };
-        const streamKey = String(fd.get('stream_key') || '').trim();
-        if (streamKey) payload.stream_key = streamKey;
-        setBusy(`custom-edit-${targetId}`, true);
-        try {
-          await apiCall('PUT', `/api/workspaces/${state.activeWorkspaceId}/streams/custom-targets/${targetId}`, payload);
-          await refreshWorkspaceAfterMutation('custom-targets', 'Custom RTMP destination updated.');
-          if (state.ui.modal.open) closeModal(true);
-        } catch (error) {
-          setStatus(`custom-modal-${targetId}`, 'danger', apiErrorMessage(error));
-          if (state.ui.modal.open) openCustomTargetModal(targetId);
-        } finally {
-          setBusy(`custom-edit-${targetId}`, false);
-        }
-      })();
-    }
-    if (event.target.id === 'modal-bulk-titles-form') {
-      event.preventDefault();
-      (async () => {
-        const fd = new FormData(event.target);
-        const title = String(fd.get('title') || '').trim();
-        const description = String(fd.get('description') || '').trim();
-        const ids = fd.getAll('targetIds').map(String);
-        if (!title || !ids.length) return;
-        setBusy('bulk-titles', true);
-        try {
-          for (const id of ids) {
-            const t = state.providerTargets.find((item) => item.id === id);
-            if (!t) continue;
-            if (t.provider === 'facebook') {
-              await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${id}/metadata`, { title, description });
-            } else if (t.provider === 'youtube') {
-              const dest = findDestinationById(id);
-              if (dest?.broadcast) {
-                await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${id}/broadcasts/update`, {
-                  title,
-                  description,
-                  privacyStatus: dest.broadcast.privacyStatus || 'private',
-                  latencyPreference: dest.broadcast.latencyPreference || 'normal'
-                });
-              }
-            }
-          }
-          await refreshWorkspaceAfterMutation('channels', 'Stream details updated across selected channels.');
-          if (state.ui.modal.open) closeModal(true);
-        } catch (error) {
-          setStatus('bulk-titles-modal', 'danger', apiErrorMessage(error));
-          if (state.ui.modal.open) openBulkTitlesModal();
-        } finally {
-          setBusy('bulk-titles', false);
-        }
-      })();
-    }
+    const handler = SUBMIT_HANDLERS[event.target.id];
+    if (!handler) return;
+    event.preventDefault();
+    handler(event.target);
   });
 
   document.addEventListener('click', async (event) => {
     const button = event.target.closest('[data-action], [data-modal-action], #portal-modal-close');
     if (!button) return;
-
-    if (button.id === 'portal-modal-close') {
-      closeModal(false);
-      return;
-    }
-    if (button.dataset.modalAction === 'confirm') {
-      closeModal(true);
-      return;
-    }
-    if (button.dataset.modalAction === 'cancel') {
-      closeModal(false);
-      return;
-    }
-
+    if (button.id === 'portal-modal-close') { closeModal(false); return; }
+    if (button.dataset.modalAction === 'confirm') { closeModal(true); return; }
+    if (button.dataset.modalAction === 'cancel') { closeModal(false); return; }
     const action = button.dataset.action;
-    if (action === 'open-view') {
-      setActiveView(button.dataset.view);
-      return;
-    }
-    if (action === 'copy-ingest-server') copyText(state.setup.ingestServer, 'RTMP URL copied.', 'encoder');
-    if (action === 'toggle-new-key-visibility' && state.ingestCredentials) {
-      state.ingestCredentials.revealed = !state.ingestCredentials.revealed;
-      renderEncoderPanel();
-    }
-    if (action === 'copy-new-key' && state.ingestCredentials) copyText(state.ingestCredentials.streamKey, 'New OBS key copied.', 'encoder');
-    if (action === 'dismiss-new-key') {
-      state.ingestCredentials = null;
-      renderEncoderPanel();
-    }
-    if (action === 'rotate-ingest-key') handleRotateIngestKey(button.dataset.deviceId);
-    if (action === 'revoke-device') handleRevokeDevice(button.dataset.deviceId);
-    if (action === 'select-device') {
-      state.selectedDeviceId = button.dataset.deviceId;
-      renderEncoderPanel();
-      renderDevicesPanel();
-    }
-    if (action === 'copy-link-code' && state.linkCode) copyText(state.linkCode.code, 'Pairing code copied.', 'devices');
-    if (action === 'connect-provider') handleConnectProvider(button.dataset.provider);
-    if (action === 'disconnect-provider') handleDisconnectProvider(button.dataset.provider);
-    if (action === 'delete-custom-target') handleDeleteCustomTarget(button.dataset.targetId);
-    if (action === 'open-channel-modal') openChannelModal(button.dataset.provider, button.dataset.targetId);
-    if (action === 'open-custom-modal') openCustomTargetModal(button.dataset.targetId);
-    if (action === 'open-bulk-titles-modal') openBulkTitlesModal();
-    if (action === 'toggle-all-targets') handleToggleAllTargets();
-    if (action === 'modal-yt-mode') {
-      const t = state.providerTargets.find((item) => item.id === button.dataset.targetId);
-      if (t) openPortalFormModal(t.name, 'YouTube channel', renderYoutubeChannelModalBody(t, button.dataset.mode));
-    }
-    if (action === 'modal-refresh-broadcasts') {
-      const targetId = button.dataset.targetId;
-      await ensureYoutubeBroadcasts(targetId, { force: true });
-      const t = state.providerTargets.find((item) => item.id === targetId);
-      if (t && state.ui.modal.open) openPortalFormModal(t.name, 'YouTube channel', renderYoutubeChannelModalBody(t, 'select'));
-    }
-    if (action === 'select-youtube-target') {
-      state.selectedYoutubeTargetId = button.dataset.targetId;
-      setBusy('youtube-target', true);
-      try {
-        await ensureYoutubeBroadcasts(state.selectedYoutubeTargetId, { silent: true });
-        hydrateDraftsFromBroadcast(selectedYoutubeBroadcast());
-        renderYouTubeStudio();
-      } finally {
-        setBusy('youtube-target', false);
-      }
-    }
-    if (action === 'refresh-broadcasts') await ensureYoutubeBroadcasts(button.dataset.targetId, { force: true });
-    if (action === 'select-broadcast') handleSelectBroadcast(button.dataset.targetId, button.dataset.broadcastId);
-    if (action === 'upload-thumbnail') handleUploadThumbnail(button.dataset.targetId);
-    if (action === 'transition-broadcast') handleTransitionBroadcast(button.dataset.targetId, button.dataset.status);
-    if (action === 'billing-checkout') handleBillingCheckout();
-    if (action === 'billing-portal') handleBillingPortal();
-    if (action === 'billing-manual-retry') {
-      setBusy('billing-verify', true);
-      try { await verifyBillingReturn({ manualOnly: true }); }
-      finally { setBusy('billing-verify', false); }
-    }
-    if (action === 'billing-dismiss-return' && !state.billing.returnFlow?.checking) {
-      clearBillingReturnFlow();
-      clearStatus('billing');
-      renderSubscriptionPanel();
-    }
+    const asyncHandler = CLICK_ASYNC_HANDLERS[action];
+    if (asyncHandler) { await asyncHandler(button); return; }
+    const handler = CLICK_HANDLERS[action];
+    if (handler) await handler(button);
   });
 
   modalBackdrop().addEventListener('click', (event) => {

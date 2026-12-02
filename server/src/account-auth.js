@@ -11,6 +11,7 @@ import { config } from './config.js';
 import { authModels, assertAuthReady, LEGACY_PASSWORD_PREFIX } from './auth-schema.js';
 import { createProvisionedAuthDatabase } from './auth-database.js';
 import { normalizeEmail, mailer, verificationAvailable } from './ses-mailer.js';
+import { installAuthPluginRoutes } from './auth-plugin-routes.js';
 
 const scrypt = promisify(crypto.scrypt);
 const providers = ['google', 'facebook', 'twitch'];
@@ -459,73 +460,8 @@ export function installAccountAuth({ addRoute, json, readBody, getRuntime, datab
   }
   addRoute('GET', '/api/auth/failure', (req, res) => redirect(res, '/app?error=AUTH_PROVIDER_FAILED'), null, false);
 
-  async function forwardPluginJson(req, res, baPath, { method = 'POST', setSessionCookies = false, requireAdmin = false } = {}) {
-    if (!originOf(settings)) return error(res, 503);
-    if (method === 'POST' && !originAllowed(req, true)) return json(res, { error: 'AUTH_REQUEST_DENIED' }, 403);
-    if (!admit(req)) return json(res, { error: 'AUTH_RATE_LIMITED' }, 429);
-    if (requireAdmin && (req.authContext?.user?.auth_role ?? req.authContext?.user?.role) !== 'admin') return json(res, { error: 'Forbidden' }, 403);
-    try {
-      const body = method === 'POST' ? JSON.parse(await readBody(req) || '{}') : undefined;
-      const response = await getRuntime().call(req, baPath, body);
-      if (!response.ok) return error(res, response.status >= 500 ? 503 : response.status);
-      const cookies = [...response.headers.getSetCookie()];
-      if (setSessionCookies) {
-        const context = await resultSession(getRuntime(), req, response);
-        if (context?.session?.csrf_secret) cookies.push(csrfCookie(context.session.csrf_secret, settings));
-      }
-      if (cookies.length) res.setHeader('Set-Cookie', cookies);
-      const data = await response.json().catch(() => ({ success: true }));
-      return json(res, data ?? { success: true }, response.status);
-    } catch (caught) { return error(res, caught instanceof SyntaxError ? 400 : 503); }
-  }
-
-  // Two-Factor (TOTP + backup codes)
-  for (const [route, baPath, setCookies] of [
-    ['/api/auth/two-factor/enable', '/two-factor/enable', false],
-    ['/api/auth/two-factor/disable', '/two-factor/disable', false],
-    ['/api/auth/two-factor/generate-backup-codes', '/two-factor/generate-backup-codes', false],
-  ]) {
-    addRoute('POST', route, (req, res) => forwardPluginJson(req, res, baPath, { setSessionCookies: setCookies }), null, true);
-  }
-  for (const [route, baPath] of [
-    ['/api/auth/two-factor/verify-totp', '/two-factor/verify-totp'],
-    ['/api/auth/two-factor/verify-backup-code', '/two-factor/verify-backup-code'],
-  ]) {
-    addRoute('POST', route, (req, res) => forwardPluginJson(req, res, baPath, { setSessionCookies: true }), null, false);
-  }
-
-  // Magic Link & Email OTP (uses SES mailer)
-  addRoute('POST', '/api/auth/magic-link/send', (req, res) => forwardPluginJson(req, res, '/sign-in/magic-link'), null, false);
-  addRoute('GET', '/api/auth/magic-link/verify', async (req, res) => {
-    if (!originOf(settings)) return redirect(res, '/app?error=AUTH_PROVIDER_FAILED');
-    if (!originAllowed(req, false) || !admit(req)) return redirect(res, '/app?error=AUTH_PROVIDER_FAILED');
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const token = url.searchParams.get('token');
-      if (!token) return redirect(res, '/app?error=AUTH_PROVIDER_FAILED');
-      const response = await getRuntime().call(req, `/magic-link/verify?token=${encodeURIComponent(token)}`);
-      if (response.status >= 400) return redirect(res, '/app?error=AUTH_PROVIDER_FAILED');
-      const cookies = [...response.headers.getSetCookie()];
-      const context = await resultSession(getRuntime(), req, response);
-      if (context?.session?.csrf_secret) cookies.push(csrfCookie(context.session.csrf_secret, settings));
-      return redirect(res, '/app', cookies);
-    } catch { return redirect(res, '/app?error=AUTH_PROVIDER_FAILED'); }
-  }, null, false);
-
-  addRoute('POST', '/api/auth/email-otp/send', (req, res) => forwardPluginJson(req, res, '/email-otp/send-verification-otp'), null, false);
-  addRoute('POST', '/api/auth/email-otp/verify', (req, res) => forwardPluginJson(req, res, '/sign-in/email-otp', { setSessionCookies: true }), null, false);
-
-  // Multi-Session
-  addRoute('GET', '/api/auth/multi-session/list', (req, res) => forwardPluginJson(req, res, '/multi-session/list-device-sessions', { method: 'GET' }), null, true);
-  addRoute('POST', '/api/auth/multi-session/set-active', (req, res) => forwardPluginJson(req, res, '/multi-session/set-active', { setSessionCookies: true }), null, true);
-  addRoute('POST', '/api/auth/multi-session/revoke', (req, res) => forwardPluginJson(req, res, '/multi-session/revoke'), null, true);
-
-  // Admin
-  addRoute('GET', '/api/auth/admin/users', (req, res) => forwardPluginJson(req, res, '/admin/list-users', { method: 'GET', requireAdmin: true }), null, true);
-  addRoute('POST', '/api/auth/admin/ban', (req, res) => forwardPluginJson(req, res, '/admin/ban-user', { requireAdmin: true }), null, true);
-  addRoute('POST', '/api/auth/admin/unban', (req, res) => forwardPluginJson(req, res, '/admin/unban-user', { requireAdmin: true }), null, true);
-  addRoute('POST', '/api/auth/admin/set-role', (req, res) => forwardPluginJson(req, res, '/admin/set-role', { requireAdmin: true }), null, true);
-}
+  installAuthPluginRoutes({ addRoute, json, error, redirect, originOf, originAllowed, admit,
+    readBody, getRuntime, resultSession, csrfCookie, settings });}
 
 export function requestHeaders(req) {
   const headers = new Headers();
