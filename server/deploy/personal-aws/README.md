@@ -1,5 +1,39 @@
 # Dedicated personal AWS account portal
 
+## Live code-health refactor release (2026-12-02)
+
+Owner-authorized release
+`6bec704f5e4f1e7477a2957a658e4ef65dc5208ab3374d4fe9a442c93a2bbb4e`
+is finalized at **https://account.emberstage.live/app**. It overlays only the
+non-behavioral code refactors: test-harness restoration (`248ea27`),
+`account-auth.js` decomposition (`0a3aa6c`), in-place `app.js` decomposition
+(`966f00e`) and the `server.js` composition split into 20 focused modules
+(`ce64db3`). Changed files are `server/public/app.js`, `server/src/account-auth.js`
+and `server/src/server.js`; 21 new `server/src/*.js` modules were added.
+
+Environment, dependencies and database are untouched: no env write path, no
+`npm ci`, `node_modules` copied from the old release, `package.json` and
+`package-lock.json` frozen at `87b6ebc3…`/`6782dde2…`, and the database kept the
+same inode `66305:310626`. Old release `57093dc0…` is retained for code-only
+rollback; never restore an older database or replay the consumed payload.
+
+Live verification: `current` symlink on the new release with a 62-entry manifest
+(SHA256 `da421b46349523023901685adb963f22006670d65a950b25d6d3b5a3331d9405`),
+service active with `NRestarts=0`, `GET /app` 200 with the Sentry CSP,
+`/app/app.js` 200 whose SHA256 matches the release byte-for-byte,
+`/app/sentry-browser.js` 200 and `/api/auth/config` unchanged
+(Google/Facebook on, Twitch off, 2FA/magic-link/email-OTP/multi-session/HIBP on,
+captcha off). Database `PRAGMA integrity_check` ok with 1 user, 20 devices,
+2 device sessions, 0 web sessions and 0 pending accounts.
+
+Controller `release-refactor.py` SHA256
+`dfef8d8fbd4941865209afd6dfe9e8af41219b4eb10fd3dce58dbf1a46bc9c66`, tests
+`d438be40d3ba63ca609bb1638a97dcf73a96a952a2df23eb885fab05b1d68c95`
+(27/27 pass). Payload SHA256
+`dc40adbcaf28f8dcb4a4e148457fffb9d1bfb935e8eb4c1583d54272d72aaeab` is consumed;
+its transaction directory under `/var/backups/emberstage/refactor/` is retained.
+
+
 ## Live combined auth/channel release (2026-12-02)
 
 Owner-authorized release
