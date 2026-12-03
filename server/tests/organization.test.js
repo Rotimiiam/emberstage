@@ -99,3 +99,48 @@ test('schema creation is idempotent across repeated startups', () => {
   assert.equal(db.prepare("SELECT slug FROM workspaces WHERE id='w_owned'").get().slug, 'w_owned');
   db.close();
 });
+
+test('organization schema DDL and backfills roll back atomically on failure', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`PRAGMA foreign_keys=ON;
+    CREATE TABLE users(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,
+      has_password INTEGER DEFAULT 1,email_verification_required INTEGER NOT NULL DEFAULT 0,
+      email_verified_at TEXT,created_at TEXT NOT NULL);
+    CREATE TABLE workspaces(id TEXT PRIMARY KEY,name TEXT NOT NULL,created_at TEXT NOT NULL);
+    CREATE TABLE memberships(workspace_id TEXT NOT NULL REFERENCES workspaces(id),user_id TEXT NOT NULL
+      REFERENCES users(id),role TEXT NOT NULL CHECK(role IN ('owner','operator','finance')),
+      PRIMARY KEY(workspace_id,user_id));
+    CREATE TABLE auth_sessions(id TEXT PRIMARY KEY,token TEXT UNIQUE NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id),csrf_secret TEXT NOT NULL,expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL,updated_at TEXT NOT NULL);`);
+  db.prepare("INSERT INTO users (id,email,password_hash,created_at) VALUES ('u_owner','owner@example.invalid','',?)")
+    .run('2024-01-01T00:00:00.000Z');
+  db.prepare("INSERT INTO workspaces (id,name,created_at) VALUES ('w_owned','Original','2024-01-02T00:00:00.000Z')").run();
+  db.prepare("INSERT INTO memberships (workspace_id,user_id,role) VALUES ('w_owned','u_owner','owner')").run();
+  db.exec(`CREATE TRIGGER reject_workspace_backfill BEFORE UPDATE ON workspaces
+    WHEN OLD.id='w_owned' BEGIN SELECT RAISE(ABORT, 'synthetic schema failure'); END;`);
+
+  assert.throws(() => createAuthSchema(db), /synthetic schema failure/);
+  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='auth_invitation'").get(), undefined);
+  assert.equal(db.prepare('PRAGMA table_info(users)').all().some((column) => column.name === 'auth_email'), false);
+  assert.equal(db.prepare('PRAGMA table_info(workspaces)').all().some((column) => column.name === 'slug'), false);
+  assert.equal(db.prepare('PRAGMA table_info(memberships)').all().some((column) => column.name === 'id'), false);
+  assert.equal(db.prepare("SELECT name FROM workspaces WHERE id='w_owned'").get().name, 'Original');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memberships').get().n, 1);
+  db.close();
+});
+
+test('organization invitation callback uses the injected mail sender', async () => {
+  const sent = [];
+  const plugin = createAccountAuthOptions({ database: {}, settings,
+    sendEmail: async (message) => { sent.push(message); } }).plugins.find((entry) => entry.id === 'organization');
+  await plugin.options.sendInvitationEmail({
+    id: 'inv_synthetic', email: 'invitee@example.invalid',
+    organization: { name: 'Synthetic workspace' },
+    inviter: { user: { name: 'Owner', email: 'owner@example.invalid' } }
+  });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to, 'invitee@example.invalid');
+  assert.match(sent[0].text, /#invite=inv_synthetic/);
+  assert.match(sent[0].text, /Synthetic workspace/);
+});

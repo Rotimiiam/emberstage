@@ -111,10 +111,14 @@ addRoute('POST', '/api/workspaces/:workspaceId/members', async (req, res) => {
       return json(res, { error: 'User is already a member of this workspace' }, 400);
     }
 
-    db.run('INSERT INTO memberships (workspace_id, user_id, role) VALUES (?, ?, ?)', [
+    const createdAt = new Date().toISOString();
+    const memberId = `mem_${req.workspaceId}_${targetUser.id}`;
+    db.run('INSERT INTO memberships (workspace_id, user_id, role, id, created_at) VALUES (?, ?, ?, ?, ?)', [
       req.workspaceId,
       targetUser.id,
-      role
+      role,
+      memberId,
+      createdAt
     ]);
 
     db.logAudit({

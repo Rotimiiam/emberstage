@@ -32,8 +32,10 @@ export function createProvisionedAuthDatabase({ filename, connection: injectedCo
     if (!workspaceName || workspaceName.length > 128) throw new Error('AUTH_REQUEST_DENIED');
     const workspaceId = `w_${crypto.randomBytes(24).toString('hex')}`;
     const now = new Date().toISOString();
-    connection.prepare('INSERT INTO workspaces(id,name,created_at) VALUES (?,?,?)').run(workspaceId, workspaceName, now);
-    connection.prepare("INSERT INTO memberships(workspace_id,user_id,role) VALUES (?,?,'owner')").run(workspaceId, user.id);
+    connection.prepare('INSERT INTO workspaces(id,name,created_at,slug) VALUES (?,?,?,?)')
+      .run(workspaceId, workspaceName, now, workspaceId);
+    connection.prepare(`INSERT INTO memberships(workspace_id,user_id,role,id,created_at)
+      VALUES (?,?,'owner',?,?)`).run(workspaceId, user.id, `mem_${workspaceId}_${user.id}`, now);
     let token = null;
     if (!verified) {
       try { token = reserveVerification(user.id, connection); }

@@ -228,7 +228,7 @@ function buildAuthPlugins({ genericProviders, google, transport, settings, origi
     ...(settings.AUTH_HIBP_ENABLED ? [haveIBeenPwned()] : []),
     ...(turnstileConfigured(settings)
       ? [captcha({ provider: 'cloudflare-turnstile', secretKey: settings.TURNSTILE_SECRET_KEY })] : []),
-    organizationPlugin({ settings, origin }),
+    organizationPlugin({ origin, sendEmail }),
   ];
 }
 
@@ -258,7 +258,7 @@ const workspaceRoles = {
   }),
 };
 
-function organizationPlugin({ settings, origin }) {
+function organizationPlugin({ origin, sendEmail }) {
   return organization({
     ac: workspaceAccess,
     roles: workspaceRoles,

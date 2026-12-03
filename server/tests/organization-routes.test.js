@@ -55,6 +55,14 @@ test('listing forwards the path workspace as a query parameter', async () => {
   assert.equal(h.calls[0].payload, undefined, 'a GET must not send a body');
 });
 
+test('cancellation forwards only the path invitation ID and lets Better Auth bind its workspace', async () => {
+  const h = harness({ body: JSON.stringify({ invitationId: 'attacker-id', organizationId: 'w_attacker' }) });
+  await h.route('POST', '/api/workspaces/:workspaceId/invitations/:invitationId/cancel')
+    .handler(h.req({ workspaceId: 'w_owned', invitationId: 'inv_owned' }), {});
+  assert.equal(h.calls[0].path, '/organization/cancel-invitation');
+  assert.deepEqual(h.calls[0].payload, { invitationId: 'inv_owned' });
+});
+
 test('member role and removal carry the workspace and member identifiers', async () => {
   const h = harness({ body: JSON.stringify({ role: 'finance' }) });
   await h.route('POST', '/api/workspaces/:workspaceId/members/:memberId/role')
@@ -63,7 +71,7 @@ test('member role and removal carry the workspace and member identifiers', async
   const removal = harness();
   await removal.route('POST', '/api/workspaces/:workspaceId/members/:memberId/remove')
     .handler(removal.req({ workspaceId: 'w_owned', memberId: 'mem_2' }), {});
-  assert.deepEqual(removal.calls[0].payload, { memberId: 'mem_2', organizationId: 'w_owned' });
+  assert.deepEqual(removal.calls[0].payload, { memberIdOrEmail: 'mem_2', organizationId: 'w_owned' });
 });
 
 test('origin, rate limit and malformed bodies fail closed', async () => {

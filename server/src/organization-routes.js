@@ -55,6 +55,6 @@ export function installOrganizationRoutes({
 
   addRoute('POST', '/api/workspaces/:workspaceId/members/:memberId/remove', (req, res) =>
     forward(req, res, '/organization/remove-member', {
-      build: () => ({ memberId: req.params.memberId, organizationId: req.params.workspaceId }),
+      build: () => ({ memberIdOrEmail: req.params.memberId, organizationId: req.params.workspaceId }),
     }), OWNER_ONLY, true);
 }

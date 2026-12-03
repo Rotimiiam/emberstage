@@ -426,9 +426,14 @@ test('public adapter transaction atomically creates user/workspace/owner/reserva
     assert.equal(user.email_verification_required, 1);
     assert.equal(user.email_verified_at, null);
     assert.equal(user.auth_email_verified, 0);
-    assert.equal(database.prepare('SELECT name FROM workspaces').get().name, 'Exact Workspace');
-    assert.equal(database.prepare('SELECT user_id,role FROM memberships').get().user_id, user.id);
-    assert.equal(database.prepare('SELECT role FROM memberships').get().role, 'owner');
+    const workspace = database.prepare('SELECT id,name,created_at,slug FROM workspaces').get();
+    assert.equal(workspace.name, 'Exact Workspace');
+    assert.equal(workspace.slug, workspace.id);
+    const member = database.prepare('SELECT * FROM memberships').get();
+    assert.equal(member.user_id, user.id);
+    assert.equal(member.role, 'owner');
+    assert.equal(member.id, `mem_${workspace.id}_${user.id}`);
+    assert.equal(member.created_at, workspace.created_at);
     const account = database.prepare('SELECT * FROM auth_accounts').get();
     assert.equal(account.issuer, 'emberstage');
     assert.equal(await verifyAccountPassword({ hash: account.password, password: 'synthetic-password-123' }), true);

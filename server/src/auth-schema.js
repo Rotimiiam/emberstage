@@ -46,6 +46,18 @@ export const authModels = {
 };
 
 export function createAuthSchema(connection) {
+  connection.exec('SAVEPOINT emberstage_auth_schema');
+  try {
+    applyAuthSchema(connection);
+    connection.exec('RELEASE SAVEPOINT emberstage_auth_schema');
+  } catch (error) {
+    connection.exec('ROLLBACK TO SAVEPOINT emberstage_auth_schema');
+    connection.exec('RELEASE SAVEPOINT emberstage_auth_schema');
+    throw error;
+  }
+}
+
+function applyAuthSchema(connection) {
   const columns = new Set(connection.prepare('PRAGMA table_info(users)').all().map(c => c.name));
   for (const definition of ['auth_name TEXT', 'auth_email TEXT',
     'auth_email_verified INTEGER NOT NULL DEFAULT 0', 'auth_image TEXT', 'auth_updated_at TEXT',
