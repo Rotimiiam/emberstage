@@ -20,8 +20,10 @@ Object.assign(process.env, {
   SES_FROM_EMAIL: 'verified@example.invalid', FAKE_WORKERS: 'true', AUTH_HIBP_ENABLED: 'false',
 });
 
-const [{ handleRequest }, { initDatabase, db, queryOne }, { mailer }, { registerVerified }] = await Promise.all([
-  import('../src/server.js'), import('../src/db.js'), import('../src/ses-mailer.js'), import('./verification-fixture.js')
+const [{ handleRequest }, { initDatabase, db, queryOne }, { mailer }, { registerVerified },
+  { createAccountAuthRuntime }, { config }] = await Promise.all([
+  import('../src/server.js'), import('../src/db.js'), import('../src/ses-mailer.js'),
+  import('./verification-fixture.js'), import('../src/account-auth.js'), import('../src/config.js')
 ]);
 
 const outbox = [];
@@ -154,4 +156,21 @@ test('real organization plugin invite/accept, role, tenant, mailer and last-owne
   assert.equal(removeInvitee.status, 200);
   assert.equal(db.queryOne('SELECT COUNT(*) AS n FROM memberships WHERE workspace_id=? AND user_id=?',
     [workspaceId, invitee.body.user.id]).n, 0);
+
+  const cancellationInvite = await requestJson(`/api/workspaces/${workspaceId}/invitations`, {
+    method: 'POST', cookies: owner.cookies,
+    body: { email: 'org-cancel@example.invalid', role: 'finance' }
+  });
+  assert.equal(cancellationInvite.status, 200);
+  const pluginRuntime = createAccountAuthRuntime({ database: db, filename: ':memory:', settings: config });
+  try {
+    const cancelled = await pluginRuntime.call({
+      url: `${baseUrl}/api/auth`, method: 'POST',
+      headers: { origin: baseUrl, 'content-type': 'application/json',
+        cookie: Object.entries(owner.cookies).map(([key, value]) => `${key}=${value}`).join('; '),
+        'x-csrf-token': owner.cookies._csrf },
+    }, '/organization/cancel-invitation', { invitationId: cancellationInvite.body.id });
+    assert.equal(cancelled.status, 200);
+    assert.equal(queryOne('SELECT status FROM auth_invitation WHERE id=?', [cancellationInvite.body.id]).status, 'canceled');
+  } finally { await pluginRuntime.authDatabase.close(); }
 });
