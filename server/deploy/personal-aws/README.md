@@ -1,5 +1,57 @@
 # Dedicated personal AWS account portal
 
+## Current UI cleanup release (2026-12-03)
+
+Release and 63-entry manifest
+`dd1c352da5f8aa6ee34022eb9fdd28cb95e860aef8c54d51eb864836e3f799eb`
+is committed at https://account.emberstage.live/app. Only `server/public/app.js`
+changed over the newer Phone Lens release `faeb6416…`; all other 62 files,
+dependencies, environment, nginx/systemd settings and auth/billing API contracts
+remained exact. This was not a full-branch deployment.
+
+The display combines revoked-device filtering `c80ee5a` and removal-only UI
+`8244890`: no manual Pairing card, no revoked devices in the list/encoder choices,
+and no customer-facing Paystack setup diagnostics. Unavailable billing actions
+stay disabled; real entitlements/expiry/limits are unchanged. Native Desk pairing
+and backend billing/device routes remain intact. This does **not** resolve the
+audit's automatic loopback-pairing consent issue or its CSP/cache/HSTS findings.
+Owner approved Stitch `944c87d7202a4eaea9a40b446b4cf5dc` for removals only;
+mock colors/badges and its enabled pending-device key button were not copied.
+
+Controller `11cf314` / SHA256
+`4a5de4eebd16a3aa7fcda05a23ec007dde3c6b59b51750949fe01229d98b0e76`
+uses the unchanged, previously reviewed Lens engine
+`9ed22b4ea3592caef5499085a00019175ac95d7e30d5d77a331841ac9d6107b7`.
+Current checks: 63 frontend/design/connection tests, 9 wrapper tests, desktop
+light/mobile dark synthetic renders, target Node24 syntax and actual private
+guest startup smoke. The unchanged engine retains its earlier 22-test coverage;
+the new wrapper was self-reviewed, not independently reviewed by a specialist.
+
+Live verification passed all 63 file hashes, exactly one changed path, dependency
+digest `bf4a035f3ab699b6c77729fef2f1e95e8290bad069d2905457a089dec24cf8d6`,
+protected-file metadata/hashes, read-only DB integrity/FKs/schema/inode, runtime
+CWD and served bytes, auth/billing contract hashes and active/enabled backup and
+Certbot timers. Database inode remains `66305:310626`; 1 user, 20 retained device
+rows, 2 device sessions and 0 legacy web sessions. Service is active,
+`MainPID=63992`, `NRestarts=0` (automatic restarts; one manual restart occurred).
+Both normal and cache-busted public asset URLs serve app.js SHA256
+`1427e0ba4661cb77c2e42543184b2e3a0c9b5e946498969f975adbd47fcabfd1`.
+Work Chrome was signed out, so authenticated live Devices/Workspace rendering
+was not retested; isolated actual-code rendering passed with three fonts and no
+page overflow. No account, invitation, provider reconnect, payment or broadcast
+was created for this rollout.
+
+Consumed artifacts: `/opt/emberstage/device-display-c80ee5a/`; journal
+`/var/backups/emberstage/lens-release-dd1c352da5f8aa6ee34022eb9fdd28cb95e860aef8c54d51eb864836e3f799eb.json`
+has phase `committed_protected_state_preserved`. The initial parent post-check
+expected the wrong journal label; only that read-only assertion was corrected,
+without replay or service mutation. Host-local backup
+`20261203T150721206618Z.db` and old `faeb6416…` code remain retained.
+Rollback is code-only; never restore an older database or replay this controller.
+Every subsequent release, including Lens work, needs fresh current bindings.
+Private evidence: session-temp `emberstage-devices-deploy-c80ee5a/` and
+`emberstage-devices-no-pairing-stitch/`.
+
 ## Live Organizations and launch remediation (2026-12-03)
 
 Owner-authorized release
