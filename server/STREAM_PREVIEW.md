@@ -1,0 +1,27 @@
+# Incoming program preview
+
+The preview monitors an admitted encoder feed. Receiving video does not mean a YouTube or Facebook destination is live. Mute, volume and pause affect only this browser's monitor, not outgoing program audio.
+
+## Runtime contract
+
+`STREAM_PREVIEW_ENABLED` defaults to false. Source custody begins only after the existing publish-admission checks and activation claim. The raw ingest name stays in memory; playback URLs, filenames, metadata and the database never contain it. Preview workers are separate from destination workers and usage accounting.
+
+Only signed owner/operator web sessions can read preview status or media. Starting a viewer requires the existing CSRF token. Every read checks workspace, source hash, active device, paid/session expiry and viewer lease. Device bearers, foreign origins, old generations, remote playlist URIs and filesystem links are refused. Expiry of an `ep_` starting capability does not revoke an already-admitted live session.
+
+The server copy-remuxes H.264 8-bit 4:2:0 video and optional AAC-LC audio into MPEG-TS HLS. Unsupported input fails the monitor without changing the real relay; no transcoding fallback exists. Safari uses native HLS, while other supported browsers use the locally served hls.js 1.7.4 light bundle. Rebuild its public artifact and accompanying Apache license with `npm run build:preview-player`.
+
+## Resource and lifecycle limits
+
+At most two remux/startup slots and two signed-session viewers per stream are allowed. Media GETs renew a 30-second lease; no heartbeat POST is needed. Leaving the view or pausing unloads the player, allowing the worker to expire. Stop, device/entitlement invalidation and shutdown remove source custody and private media. Restart cannot recover a raw ingest name: reconnect the encoder.
+
+The service must own a private 64-MiB tmpfs at `/run/emberstage-preview`. Startup refuses disk-backed or permissive storage. Each child has a 16-MiB file limit, 128-MiB data limit and 512-MiB address-space limit. Media reads have an eight-second deadline and bounded concurrency. Failures impose a five-second cooldown and a maximum of three failed runs per minute; failed cleanup retains its slot until termination is proven.
+
+HLS has ordinary segment delay. The anticipated 6–10 seconds is not a measured promise. Viewing consumes full-bitrate egress: approximately 2.7 GB/hour per viewer at 6 Mbps, excluding protocol overhead.
+
+## Deployment boundary
+
+The RTMPS and preview service snippets in `deploy/personal-aws/` are inactive templates, not deployment commands. Production needs an ABI-matching nginx stream module, worker-accessible RTMP auto-push sockets and the private service tmpfs. RTMPS uses port 8443; existing HTTPS on 443 and private RTMP on 1935 remain separate.
+
+Before activation, rehearse actual RTMPS admission, both nginx workers, copy relay, authenticated HLS video/audio decode and resource/lifecycle failures in isolated Linux namespaces using synthetic data. Preserve the current release, database, secrets, SES/Nango, service and protected timers. Package installation, nginx/network changes and live activation require their own fresh reviewed cutover; no full-main deployment or old-database restore.
+
+Local evidence: 382 server tests passed, including signed-session preview denials, source/lease bounds, signal-exit cleanup, retry limits and existing admission/auth/organization regressions. The bounded independent review found its three lifecycle blockers resolved. Linux and browser-media acceptance remain pending; this document does not claim a production preview.

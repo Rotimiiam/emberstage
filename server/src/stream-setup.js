@@ -261,6 +261,7 @@ addRoute('GET', '/api/workspaces/:workspaceId/streams/setup', async (req, res) =
     ingestServer,
     devices,
     stream: activeSession || null,
+    preview: { enabled: config.STREAM_PREVIEW_ENABLED },
     destinations
   });
 }, ['owner', 'operator'], true, 'both');

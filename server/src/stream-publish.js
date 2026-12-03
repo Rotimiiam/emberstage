@@ -10,6 +10,7 @@ import { facebookCleanupPending } from './provider-data.js';
 import { nangoClient } from './nango-client.js';
 import { workerManager, createFacebookSnapshot } from './worker-manager.js';
 import { inflightWorkspaceMutations } from './http-kit.js';
+import { streamPreview } from './stream-preview.js';
 
 function publishCapabilityValid(latest, streamKey) {
   if (!latest.publish_capability_expires_at) return true;
@@ -208,8 +209,16 @@ export async function activatePublishedStream(session, streamKey) {
   const startedAt = new Date().toISOString();
   if (!claimActivation(session, latest, startedAt)) return;
 
+  // Capture the admitted source, not a provider watch URL or publication claim.
+  // Preview is best-effort and must never prevent destination activation.
+  try { streamPreview.remember({ sessionId: session.id, workspaceId: session.workspace_id, sourceName: streamKey }); }
+  catch { /* private monitor unavailable; original relay behavior continues */ }
+
   const activated = await activateDestinations(session, latest, streamKey);
-  if (activated === 0) markSessionStopped(session.id);
+  if (activated === 0) {
+    markSessionStopped(session.id);
+    await streamPreview.forget(session.id).catch(() => {});
+  }
 }
 
 export function findDeviceForIngestKey(streamKey) {

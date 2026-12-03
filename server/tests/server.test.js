@@ -121,6 +121,47 @@ async function rotateDeviceIngestKey(workspaceId, deviceId, cookies) {
   return body;
 }
 
+test('Incoming preview uses signed web sessions, workspace roles, CSRF and strict origins', async t => {
+  const previous = process.env.STREAM_PREVIEW_ENABLED;
+  delete process.env.STREAM_PREVIEW_ENABLED;
+  t.after(() => {
+    if (previous === undefined) delete process.env.STREAM_PREVIEW_ENABLED;
+    else process.env.STREAM_PREVIEW_ENABLED = previous;
+  });
+  async function owner(email) {
+    const response = await registerVerified(baseUrl, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password: 'PreviewOwner123!', workspaceName: 'Preview fixture' }) });
+    assert.equal(response.status, 201);
+    return { body: await response.json(), cookies: parseSetCookies(response.headers) };
+  }
+  const first = await owner('preview-owner@example.test');
+  const second = await owner('preview-finance@example.test');
+  const ws = first.body.workspace.id;
+  const cookie = Object.entries(first.cookies).map(([key, value]) => `${key}=${value}`).join('; ');
+  const secondCookie = Object.entries(second.cookies).map(([key, value]) => `${key}=${value}`).join('; ');
+  db.run('INSERT INTO memberships (workspace_id,user_id,role,id,created_at) VALUES (?,?,?,?,?)',
+    [ws, second.body.user.id, 'finance', 'mem_preview_finance', new Date().toISOString()]);
+  const endpoint = `${baseUrl}/api/workspaces/${ws}/streams/preview`;
+  const allowed = await fetch(endpoint, { headers: { Cookie: cookie } });
+  assert.equal(allowed.status, 200);
+  assert.deepEqual((await allowed.json()).preview, { enabled: false, state: 'offline', streamId: null, manifestUrl: null });
+  assert.equal((await fetch(endpoint)).status, 401);
+  assert.equal((await fetch(endpoint, { headers: { Cookie: secondCookie } })).status, 403);
+  assert.equal((await fetch(`${baseUrl}/api/workspaces/${second.body.workspace.id}/streams/preview`, { headers: { Cookie: cookie } })).status, 403);
+  for (const headers of [{ Origin: 'null' }, { Origin: 'https://evil.invalid' }, { 'Sec-Fetch-Site': 'same-site' }]) {
+    assert.equal((await fetch(endpoint, { headers: { Cookie: cookie, ...headers } })).status, 403);
+  }
+  const device = createActiveDeviceToken(ws, 'preview_scope');
+  assert.equal((await fetch(endpoint, { headers: { Authorization: `Bearer ${device.token}`, Origin: 'null' } })).status, 403);
+  assert.equal((await fetch(endpoint, { headers: { Authorization: `Bearer ${device.token}` } })).status, 403);
+  const start = `${baseUrl}/api/workspaces/${ws}/streams/ss_missing/preview/start`;
+  assert.equal((await fetch(start, { method: 'POST', headers: { Cookie: cookie, Origin: baseUrl, 'Content-Type': 'application/json' }, body: '{}' })).status, 403);
+  const disabled = await fetch(start, { method: 'POST', headers: { Cookie: cookie, Origin: baseUrl, 'Content-Type': 'application/json', 'X-CSRF-Token': first.cookies._csrf }, body: '{}' });
+  assert.equal(disabled.status, 503);
+  assert.equal((await disabled.json()).error, 'PREVIEW_DISABLED');
+});
+
 async function publishIngestKey(streamKey) {
   return fetch(`${baseUrl}/api/streams/publish`, {
     method: 'POST',

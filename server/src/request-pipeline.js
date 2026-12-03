@@ -39,7 +39,7 @@ const APP_DOCUMENT_HEADERS = {
   'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY',
   'X-Content-Type-Options': 'nosniff',
-  'Content-Security-Policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval'; connect-src 'self' https://o4512528699752448.ingest.de.sentry.io; worker-src 'self' blob:;"
+  'Content-Security-Policy': "default-src 'self' 'unsafe-inline' 'unsafe-eval'; connect-src 'self' https://o4512528699752448.ingest.de.sentry.io; worker-src 'self' blob:; media-src 'self' blob:;"
 };
 
 const APP_FILES = {
@@ -47,6 +47,8 @@ const APP_FILES = {
   '/app/': { file: 'app.html', encoding: 'utf8', contentType: 'text/html; charset=utf-8', headers: APP_DOCUMENT_HEADERS, notFound: 'Static Portal File Not Found' },
   '/app/index.html': { file: 'app.html', encoding: 'utf8', contentType: 'text/html; charset=utf-8', headers: APP_DOCUMENT_HEADERS, notFound: 'Static Portal File Not Found' },
   '/app/sentry-browser.js': { file: 'sentry-browser.js', contentType: 'application/javascript; charset=utf-8', headers: { 'X-Content-Type-Options': 'nosniff' }, notFound: 'Sentry Browser SDK Not Built' },
+  '/app/hls.light.min.js': { file: 'hls.light.min.js', contentType: 'application/javascript; charset=utf-8', headers: { 'X-Content-Type-Options': 'nosniff' }, notFound: 'Preview Player Not Built' },
+  '/app/hls-LICENSE.txt': { file: 'hls-LICENSE.txt', encoding: 'utf8', contentType: 'text/plain; charset=utf-8', headers: { 'X-Content-Type-Options': 'nosniff' }, notFound: 'Preview License Not Found' },
   '/app/app.js': { file: 'app.js', encoding: 'utf8', contentType: 'application/javascript; charset=utf-8', headers: { 'X-Content-Type-Options': 'nosniff' }, notFound: 'Static JS Not Found' },
   '/app/app.css': { file: 'app.css', encoding: 'utf8', contentType: 'text/css; charset=utf-8', headers: { 'X-Content-Type-Options': 'nosniff' }, notFound: 'Static CSS Not Found' }
 };
@@ -137,6 +139,7 @@ function applyCameraPolicy(req, res, pathname, cameraRooms) {
 function isDeviceSafeRoute(path) {
   if (path.startsWith('/api/device/') || path.startsWith('/api/devices/')) return true;
   if (!path.startsWith('/api/workspaces/') || !path.includes('/streams')) return false;
+  if (/\/streams\/(?:preview(?:\/|$)|[^/]+\/preview(?:\/|$))/.test(path)) return false;
   return !(path.includes('/providers') || path.includes('/billing') || path.includes('/members'));
 }
 

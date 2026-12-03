@@ -27,6 +27,7 @@ import { installStreamControlRoutes } from './stream-control.js';
 import { installStreamTargetRoutes } from './stream-targets.js';
 import { installPublishRoutes } from './stream-publish.js';
 import { installPublishGatewayRoutes } from './publish-gateway.js';
+import { installStreamPreviewRoutes } from './stream-preview.js';
 
 export { providerOAuthClient } from './provider-oauth.js';
 export { getWorkspaceEntitlement, getStrictWorkspaceEntitlement } from './entitlements.js';
@@ -59,6 +60,7 @@ installStreamControlRoutes({ addRoute, json, readBody });
 installStreamTargetRoutes({ addRoute, json, readBody, readJson, runWithMutationGuard });
 installPublishRoutes({ addRoute, json, readBody, inflightWorkspaceMutations });
 installPublishGatewayRoutes({ addRoute, json, readBody });
+installStreamPreviewRoutes({ addRoute, json });
 
 // --- MAIN HTTP HANDLER ---
 export const handleRequest = createRequestHandler({ getRuntime: getAccountAuthRuntime, authAndAuthorize, cameraRooms });

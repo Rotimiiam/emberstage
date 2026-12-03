@@ -4,6 +4,7 @@ import * as db from './db.js';
 import * as cryptoUtils from './crypto-utils.js';
 import { workerManager } from './worker-manager.js';
 import { getWorkspaceEntitlement } from './entitlements.js';
+import { streamPreview } from './stream-preview.js';
 
 export function reapExpiredStreamReservations(workspaceId) {
   const now = new Date().toISOString();
@@ -45,6 +46,10 @@ export async function stopStreamSession(streamId, workspaceId) {
   return serializeStreamOperation(streamId, async () => {
     const session = db.queryOne('SELECT * FROM stream_sessions WHERE id = ? AND workspace_id = ?', [streamId, workspaceId]);
     if (!session) return { missing: true };
+
+    // Revoke monitor custody/readers before potentially slow provider cleanup.
+    // A monitor failure must not prevent stopping the actual broadcast.
+    await streamPreview.forget(streamId).catch(() => {});
 
     const unstoppedFbDestinations = db.queryAll(`
       SELECT * FROM stream_session_destinations

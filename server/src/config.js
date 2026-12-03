@@ -109,6 +109,7 @@ export const config = {
   get CONTRIBUTION_INGEST_URL() { return process.env.CONTRIBUTION_INGEST_URL || 'rtmp://localhost/live'; },
   get FFMPEG_PATH() { return process.env.FFMPEG_PATH || 'ffmpeg'; },
   get FAKE_WORKERS() { return process.env.FAKE_WORKERS === 'true'; },
+  get STREAM_PREVIEW_ENABLED() { return process.env.STREAM_PREVIEW_ENABLED === 'true'; },
   get RTMP_INGEST_BASE_URL() { return process.env.RTMP_INGEST_BASE_URL || 'rtmp://127.0.0.1/live'; },
 };
 
