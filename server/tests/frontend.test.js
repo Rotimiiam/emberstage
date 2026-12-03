@@ -1015,7 +1015,10 @@ test('Channel modals and bulk actions: YouTube, Facebook, Custom RTMP, Update ti
 
   vm.runInContext('openBulkTitlesModal()', context);
   assert.match(modalContentNode.innerHTML, /id="modal-bulk-titles-form"/);
-  assert.match(modalContentNode.innerHTML, /Your channel.*choose broadcast first/);
+  assert.match(modalContentNode.innerHTML, /<strong>Your channel<\/strong><span>YouTube<\/span>/);
+  assert.match(modalContentNode.innerHTML, /Choose an event first/);
+  assert.match(modalContentNode.innerHTML, /data-action="bulk-choose-event" data-target-id="yt-1"/);
+  assert.match(modalContentNode.innerHTML, /id="bulk-details-submit"[^>]*disabled/);
 
   vm.runInContext('clearLocalAccount()', context);
   assert.equal(state.ui.modal.open, false);

@@ -90,6 +90,7 @@ const state = {
   authSecuritySessions: [],
   authSecurityNotice: null,
   youtubeModalDrafts: {},
+  bulkDetails: null,
   youtubeCreateNeedsRefresh: {},
   youtubeListRefreshRequired: {},
   setup: { ingestServer: '', devices: [], stream: null, destinations: [] },
@@ -815,6 +816,7 @@ async function apiCall(method, path, body = null, options = {}) {
 }
 
 function showView(viewName) {
+  if (viewName === 'auth') stopIncomingPreview();
   state.ui.startupView = viewName;
   state.ui.sessionChecking = false;
   if (state.ui.startupHold) {
@@ -1354,6 +1356,7 @@ function setActiveView(viewName, options = {}) {
   if (nextView === 'workspace' && state.user) renderAuthSecurityPanel();
   placeChannelsPanel(nextView);
   updateViewHash(nextView, options.skipHash);
+  syncIncomingPreview();
 }
 
 function activeViewFromLocation() {
@@ -1590,6 +1593,7 @@ async function returnDeskLink() {
 }
 
 function loadWorkspaceData(options = {}) {
+  resetBulkDetailsForWorkspace();
   const workspaceId = state.activeWorkspaceId;
   if (!workspaceId) return Promise.resolve(false);
   if (!options.force && workspaceDataLoad?.workspaceId === workspaceId) return workspaceDataLoad.promise;
@@ -1620,6 +1624,7 @@ function applyWorkspaceIdentity(workspaceResult) {
 }
 
 function applyWorkspaceSetup(setupResult, providersResult) {
+  resetBulkDetailsForWorkspace();
   state.setup = {
     ...(setupResult || { ingestServer: '', stream: null, destinations: [] }),
     devices: (setupResult?.devices || []).filter((device) => device.status !== 'revoked')
@@ -1765,7 +1770,7 @@ function isDestinationLive(destination) {
 }
 
 const INGEST_LINES = {
-  streaming: { tone: 'warning', chip: 'Ingest', line: 'Encoder signal detected. Preview stays empty on this page.' },
+  streaming: { tone: 'warning', chip: 'Ingest', line: 'Incoming encoder signal detected.' },
   reserved: { tone: 'warning', chip: 'Reserved', line: 'Session reserved. Waiting for encoder bytes.' }
 };
 
@@ -1795,6 +1800,434 @@ function renderCommandStage() {
   }
   const grid = document.getElementById('command-stage-grid');
   if (grid) grid.innerHTML = '';
+  syncIncomingPreview();
+}
+
+// Private incoming monitor. No destination or encoder commands belong here.
+const incomingPreview = {
+  epoch: 0, identity: '', streamId: '', manifest: '', phase: 'unavailable',
+  timer: null, request: null, hls: null, mediaListeners: [], frameCallback: null, mediaEpoch: 0, mediaTimer: null,
+  attempts: 0, busy: false, paused: false, terminal: false, playingObserved: false
+};
+const PREVIEW_POLL_LIMIT = 30;
+const PREVIEW_COPY = {
+  offline: ['No incoming stream', 'Finish channel setup, then start your encoder.'],
+  loading: ['Loading preview', 'Waiting for the incoming preview.'],
+  buffering: ['Loading preview', 'The incoming preview is buffering.'],
+  playing: ['Receiving video', ''],
+  paused: ['Preview paused', 'Resume to watch the incoming stream.'],
+  unavailable: ['Preview unavailable', 'We couldn’t load the incoming preview.']
+};
+
+function incomingPreviewAllowed() {
+  return [state.setup?.preview?.enabled === true, Boolean(state.user), Boolean(state.activeWorkspaceId),
+    ['owner', 'operator'].includes(String(state.activeWorkspaceRole).toLowerCase()),
+    state.ui.activeView === 'overview', document.visibilityState === 'visible', appViewOpen()].every(Boolean);
+}
+
+function incomingPreviewIdentity() {
+  return JSON.stringify([state.activeWorkspaceId, state.setup?.stream?.id || '',
+    state.user?.id || state.user?.email || '', state.activeWorkspaceRole]);
+}
+
+function validPreviewManifest(value, workspaceId, streamId) {
+  if (![typeof value === 'string', Boolean(workspaceId), Boolean(streamId)].every(Boolean)) return '';
+  const prefix = `/api/workspaces/${encodeURIComponent(workspaceId)}/streams/${encodeURIComponent(streamId)}/preview/`;
+  if (!value.startsWith(prefix)) return '';
+  const suffix = value.slice(prefix.length);
+  if (!/^g_[a-f0-9]{24}\/index\.m3u8$/.test(suffix)) return '';
+  const url = new URL(value, window.location.origin);
+  if (!previewUrlSafe(url)) return '';
+  return url.pathname === value ? value : '';
+}
+
+function validPreviewMediaUrl(value, manifest) {
+  const url = new URL(value, window.location.origin);
+  const directory = manifest.slice(0, manifest.lastIndexOf('/') + 1);
+  return previewUrlSafe(url) && url.pathname.startsWith(directory);
+}
+
+function previewUrlSafe(url) {
+  return [url.origin === window.location.origin, !url.search, !url.hash, !url.username, !url.password].every(Boolean);
+}
+
+function previewNode(id) { return document.getElementById(id); }
+
+function previewText(id, text) {
+  const node = previewNode(id);
+  if (node) node.textContent = text;
+}
+
+function previewHidden(id, hidden) {
+  const node = previewNode(id);
+  if (node) node.hidden = hidden;
+}
+
+function paintIncomingPreview(phase, copy = '') {
+  incomingPreview.phase = phase;
+  const [label, instruction] = PREVIEW_COPY[phase] || PREVIEW_COPY.unavailable;
+  previewText('preview-status', label);
+  previewHidden('preview-empty', phase === 'playing');
+  previewText('preview-empty-title', label);
+  previewText('preview-empty-copy', copy || instruction);
+  previewHidden('preview-controls', !['playing', 'buffering', 'paused'].includes(phase));
+  previewHidden('preview-retry', phase !== 'unavailable' || !incomingPreviewAllowed());
+  previewHidden('preview-delay', state.setup?.preview?.enabled !== true);
+  previewHidden('preview-fullscreen', !previewFullscreenAvailable());
+  previewText('preview-play', phase === 'paused' ? 'Resume preview' : 'Pause preview');
+}
+
+function removePreviewListeners(video) {
+  for (const [name, listener] of incomingPreview.mediaListeners) video?.removeEventListener?.(name, listener);
+  incomingPreview.mediaListeners = [];
+  if (incomingPreview.frameCallback !== null) video?.cancelVideoFrameCallback?.(incomingPreview.frameCallback);
+  incomingPreview.frameCallback = null;
+}
+
+function previewVideoAction(method, ...args) {
+  const video = previewNode('live-preview');
+  if (typeof video?.[method] === 'function') video[method](...args);
+}
+
+function unloadIncomingMedia() {
+  incomingPreview.mediaEpoch++;
+  clearTimeout(incomingPreview.mediaTimer);
+  incomingPreview.mediaTimer = null;
+  incomingPreview.playingObserved = false;
+  removePreviewListeners(previewNode('live-preview'));
+  incomingPreview.hls?.stopLoad();
+  incomingPreview.hls?.destroy();
+  incomingPreview.hls = null;
+  incomingPreview.manifest = '';
+  previewVideoAction('pause');
+  previewVideoAction('removeAttribute', 'src');
+  previewVideoAction('load');
+}
+
+function stopIncomingPreview() {
+  incomingPreview.epoch++;
+  clearTimeout(incomingPreview.timer);
+  incomingPreview.timer = null;
+  incomingPreview.request?.abort();
+  incomingPreview.request = null;
+  incomingPreview.busy = false;
+  unloadIncomingMedia();
+  if (!incomingPreviewAllowed()) exitIncomingFullscreen();
+}
+
+function failIncomingPreview() {
+  stopIncomingPreview();
+  incomingPreview.terminal = true;
+  paintIncomingPreview('unavailable');
+}
+
+function syncIncomingPreview() {
+  if (!incomingPreviewAllowed()) {
+    stopIncomingPreview();
+    incomingPreview.identity = '';
+    incomingPreview.paused = false;
+    incomingPreview.terminal = false;
+    paintIncomingPreview('unavailable', 'Incoming preview is not available for this workspace.');
+    return;
+  }
+  const identity = incomingPreviewIdentity();
+  if (incomingPreview.identity === identity) return;
+  stopIncomingPreview();
+  incomingPreview.identity = identity;
+  incomingPreview.streamId = '';
+  incomingPreview.attempts = 0;
+  incomingPreview.paused = false;
+  incomingPreview.terminal = false;
+  const video = previewNode('live-preview');
+  if (video) { video.muted = true; video.volume = 0; video.playsInline = true; }
+  updatePreviewAudio();
+  paintIncomingPreview('loading');
+  pollIncomingPreview();
+}
+
+function schedulePreviewPoll(delay) {
+  clearTimeout(incomingPreview.timer);
+  if (!previewPollingAllowed()) return;
+  incomingPreview.timer = setTimeout(pollIncomingPreview, delay);
+}
+
+function previewResponseCurrent(epoch) {
+  return epoch === incomingPreview.epoch && incomingPreviewAllowed()
+    && incomingPreview.identity === incomingPreviewIdentity() && !incomingPreview.paused;
+}
+
+async function previewApi(method, path, epoch) {
+  const controller = new AbortController();
+  incomingPreview.request = controller;
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const result = await apiCall(method, path, method === 'POST' ? {} : null, { signal: controller.signal });
+    return previewResponseCurrent(epoch) ? result?.preview : null;
+  } finally {
+    clearTimeout(timeout);
+    if (incomingPreview.request === controller) incomingPreview.request = null;
+  }
+}
+
+function previewStatusSupported(preview) {
+  return preview?.enabled === true && ['offline', 'idle', 'starting', 'ready', 'unavailable'].includes(preview.state);
+}
+
+function previewPollingAllowed() {
+  return [incomingPreviewAllowed(), !incomingPreview.paused, !incomingPreview.terminal].every(Boolean);
+}
+
+async function acquireIncomingPreview(preview, epoch) {
+  if (typeof preview.streamId !== 'string' || !preview.streamId) throw new Error('Invalid preview stream');
+  const workspace = encodeURIComponent(state.activeWorkspaceId);
+  const stream = encodeURIComponent(preview.streamId);
+  incomingPreview.streamId = preview.streamId;
+  return previewApi('POST', `/api/workspaces/${workspace}/streams/${stream}/preview/start`, epoch);
+}
+
+function showOfflinePreview() {
+  unloadIncomingMedia();
+  incomingPreview.streamId = '';
+  incomingPreview.attempts = 0;
+  paintIncomingPreview('offline');
+  schedulePreviewPoll(10000);
+}
+
+function previewGenerationChanged(preview) {
+  const manifest = validPreviewManifest(preview.manifestUrl, state.activeWorkspaceId, preview.streamId);
+  if (preview.streamId !== incomingPreview.streamId) return true;
+  if (!manifest || !incomingPreview.manifest) return false;
+  return manifest !== incomingPreview.manifest;
+}
+
+function showReadyPreview(preview, epoch) {
+  const manifest = validPreviewManifest(preview.manifestUrl, state.activeWorkspaceId, incomingPreview.streamId);
+  if (!manifest) { failIncomingPreview(); return; }
+  incomingPreview.attempts = 0;
+  if (incomingPreview.manifest !== manifest) attachIncomingPreview(manifest, epoch);
+  schedulePreviewPoll(10000);
+}
+
+function processPreviewStatus(preview, epoch) {
+  if (!previewStatusSupported(preview)) { failIncomingPreview(); return; }
+  if (preview.state === 'unavailable') { failIncomingPreview(); return; }
+  if (preview.state === 'ready') { showReadyPreview(preview, epoch); return; }
+  paintIncomingPreview('loading');
+  if (++incomingPreview.attempts >= PREVIEW_POLL_LIMIT) { failIncomingPreview(); return; }
+  schedulePreviewPoll(2000);
+}
+
+async function processIncomingPreview(preview, epoch) {
+  if (!previewStatusSupported(preview)) { failIncomingPreview(); return; }
+  if (preview.state === 'offline') { showOfflinePreview(); return; }
+  if (preview.state === 'unavailable') { failIncomingPreview(); return; }
+  if (previewGenerationChanged(preview)) {
+    unloadIncomingMedia();
+    paintIncomingPreview('loading');
+    preview = await acquireIncomingPreview(preview, epoch);
+  }
+  if (!preview) return;
+  if (!previewResponseCurrent(epoch)) return;
+  processPreviewStatus(preview, epoch);
+}
+
+async function pollIncomingPreview() {
+  if (!previewPollingAllowed()) return;
+  if (incomingPreview.busy) return;
+  const epoch = incomingPreview.epoch;
+  incomingPreview.busy = true;
+  try {
+    const workspace = encodeURIComponent(state.activeWorkspaceId);
+    const preview = await previewApi('GET', `/api/workspaces/${workspace}/streams/preview`, epoch);
+    if (preview && previewResponseCurrent(epoch)) await processIncomingPreview(preview, epoch);
+  } catch {
+    if (previewResponseCurrent(epoch)) failIncomingPreview();
+  } finally {
+    if (epoch === incomingPreview.epoch) incomingPreview.busy = false;
+  }
+}
+
+function nativeSafariPreview(video) {
+  const ua = window.navigator?.userAgent || '';
+  return /Version\/[\d.]+.*Safari\//.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|Edg|Android/.test(ua)
+    && Boolean(video.canPlayType?.('application/vnd.apple.mpegurl'));
+}
+
+function previewMediaCurrent(epoch, mediaEpoch) {
+  return previewResponseCurrent(epoch) && incomingPreview.mediaEpoch === mediaEpoch;
+}
+
+function previewMediaWatchdog(epoch, mediaEpoch) {
+  if (incomingPreview.mediaTimer) return;
+  incomingPreview.mediaTimer = setTimeout(() => {
+    if (previewMediaCurrent(epoch, mediaEpoch)) failIncomingPreview();
+  }, 30000);
+}
+
+function previewDecoded(video, epoch, mediaEpoch) {
+  const decoded = [previewMediaCurrent(epoch, mediaEpoch), incomingPreview.playingObserved,
+    !video.paused, video.readyState >= 2, video.videoWidth > 0].every(Boolean);
+  if (!decoded) return;
+  clearTimeout(incomingPreview.mediaTimer);
+  incomingPreview.mediaTimer = null;
+  paintIncomingPreview('playing');
+}
+
+function previewBuffering(epoch, mediaEpoch) {
+  if (!previewMediaCurrent(epoch, mediaEpoch)) return;
+  paintIncomingPreview('buffering');
+  previewMediaWatchdog(epoch, mediaEpoch);
+}
+
+function failCurrentPreviewMedia(epoch, mediaEpoch) {
+  if (previewMediaCurrent(epoch, mediaEpoch)) failIncomingPreview();
+}
+
+function listenIncomingVideo(video, epoch, mediaEpoch) {
+  const listeners = {
+    playing: () => {
+      if (!previewMediaCurrent(epoch, mediaEpoch)) return;
+      incomingPreview.playingObserved = true;
+      if (video.requestVideoFrameCallback) {
+        incomingPreview.frameCallback = video.requestVideoFrameCallback(() => previewDecoded(video, epoch, mediaEpoch));
+      } else previewDecoded(video, epoch, mediaEpoch);
+    },
+    timeupdate: () => previewTimeUpdate(video, epoch, mediaEpoch),
+    waiting: () => previewBuffering(epoch, mediaEpoch),
+    ended: () => failCurrentPreviewMedia(epoch, mediaEpoch),
+    error: () => failCurrentPreviewMedia(epoch, mediaEpoch)
+  };
+  for (const [name, listener] of Object.entries(listeners)) {
+    video.addEventListener(name, listener);
+    incomingPreview.mediaListeners.push([name, listener]);
+  }
+}
+
+function previewTimeUpdate(video, epoch, mediaEpoch) {
+  if (!video.requestVideoFrameCallback) previewDecoded(video, epoch, mediaEpoch);
+}
+
+function playIncomingVideo(video, epoch, mediaEpoch) {
+  try {
+    const promise = video.play();
+    promise?.catch(() => pauseIncomingVideo(epoch, mediaEpoch));
+  } catch {
+    pauseIncomingVideo(epoch, mediaEpoch);
+  }
+}
+
+function pauseIncomingVideo(epoch, mediaEpoch) {
+  if (!previewMediaCurrent(epoch, mediaEpoch)) return;
+  stopIncomingPreview();
+  incomingPreview.paused = true;
+  paintIncomingPreview('paused');
+}
+
+function attachIncomingPreview(manifest, epoch) {
+  unloadIncomingMedia();
+  const video = previewNode('live-preview');
+  if (!video) { failIncomingPreview(); return; }
+  video.muted = true;
+  updatePreviewAudio();
+  incomingPreview.manifest = manifest;
+  const mediaEpoch = incomingPreview.mediaEpoch;
+  listenIncomingVideo(video, epoch, mediaEpoch);
+  previewMediaWatchdog(epoch, mediaEpoch);
+  if (nativeSafariPreview(video)) {
+    video.src = manifest;
+    playIncomingVideo(video, epoch, mediaEpoch);
+    return;
+  }
+  const Hls = window.Hls;
+  if (!Hls?.isSupported()) { failIncomingPreview(); return; }
+  const loadPolicy = { default: { maxTimeToFirstByteMs: 8000, maxLoadTimeMs: 10000,
+    timeoutRetry: { maxNumRetry: 1, retryDelayMs: 1000, maxRetryDelayMs: 2000 },
+    errorRetry: { maxNumRetry: 1, retryDelayMs: 1000, maxRetryDelayMs: 2000 } } };
+  const hls = new Hls({ enableWorker: false, lowLatencyMode: false, backBufferLength: 5,
+    maxBufferLength: 12, maxMaxBufferLength: 20, maxBufferSize: 12 * 1024 * 1024,
+    manifestLoadPolicy: loadPolicy, playlistLoadPolicy: loadPolicy, fragLoadPolicy: loadPolicy,
+    xhrSetup: (xhr, url) => {
+      if (!validPreviewMediaUrl(url, manifest)) throw new Error('Invalid preview media URL');
+      xhr.withCredentials = false; // Same-origin cookies are included; never remote credentials.
+    }
+  });
+  incomingPreview.hls = hls;
+  hls.on(Hls.Events.ERROR, (_event, data) => handlePreviewHlsError(data, epoch, mediaEpoch));
+  hls.on(Hls.Events.MANIFEST_PARSED, () => playCurrentIncomingVideo(video, epoch, mediaEpoch));
+  hls.attachMedia(video);
+  hls.loadSource(manifest);
+}
+
+function playCurrentIncomingVideo(video, epoch, mediaEpoch) {
+  if (previewMediaCurrent(epoch, mediaEpoch)) playIncomingVideo(video, epoch, mediaEpoch);
+}
+
+function handlePreviewHlsError(data, epoch, mediaEpoch) {
+  const status = data.response?.code || data.networkDetails?.status;
+  if (!data.fatal && ![401, 403].includes(status)) return;
+  if (previewMediaCurrent(epoch, mediaEpoch)) failIncomingPreview();
+}
+
+function toggleIncomingPreview() {
+  if (!incomingPreviewAllowed()) return;
+  const resume = incomingPreview.paused;
+  stopIncomingPreview(); // Also unload native HLS: pause alone does not stop its requests.
+  incomingPreview.paused = !resume;
+  if (!resume) { paintIncomingPreview('paused'); return; }
+  incomingPreview.streamId = '';
+  incomingPreview.attempts = 0;
+  incomingPreview.terminal = false;
+  paintIncomingPreview('loading');
+  pollIncomingPreview();
+}
+
+function retryIncomingPreview() {
+  if (!incomingPreviewAllowed()) return;
+  incomingPreview.identity = '';
+  syncIncomingPreview();
+}
+
+function updatePreviewAudio() {
+  const video = previewNode('live-preview');
+  if (!video) return;
+  const silent = video.muted || video.volume === 0;
+  const label = previewNode('preview-audio-status');
+  const button = previewNode('preview-mute');
+  const slider = previewNode('preview-volume');
+  if (label) label.textContent = silent ? 'Preview muted' : 'Preview audio on';
+  if (button) button.textContent = silent ? 'Unmute preview' : 'Mute preview';
+  if (slider) slider.value = String(Math.round(video.volume * 100));
+}
+
+function togglePreviewMute() {
+  const video = previewNode('live-preview');
+  if (!video || !incomingPreviewAllowed()) return;
+  video.muted = !(video.muted || video.volume === 0);
+  if (!video.muted && video.volume === 0) video.volume = 0.5;
+  updatePreviewAudio();
+}
+
+function setPreviewVolume(target) {
+  const video = previewNode('live-preview');
+  if (!video || !incomingPreviewAllowed()) return;
+  video.volume = Math.max(0, Math.min(1, Number(target.value) / 100 || 0));
+  video.muted = video.volume === 0;
+  updatePreviewAudio();
+}
+
+function fullscreenIncomingPreview() {
+  if (!incomingPreviewAllowed()) return;
+  const frame = previewNode('preview-player');
+  frame?.requestFullscreen?.()?.catch?.(() => {});
+}
+
+function previewFullscreenAvailable() {
+  return typeof previewNode('preview-player')?.requestFullscreen === 'function';
+}
+
+function exitIncomingFullscreen() {
+  if (document.fullscreenElement !== previewNode('preview-player')) return;
+  document.exitFullscreen?.()?.catch?.(() => {});
 }
 
 function encoderKeyCardClass(activeKey) {
@@ -3302,6 +3735,7 @@ function modalContent() {
 }
 
 function closeModal(result = false) {
+  if (state.bulkDetails) state.bulkDetails.chooserTargetId = '';
   const backdrop = modalBackdrop();
   backdrop.style.display = 'none';
   backdrop.setAttribute('aria-hidden', 'true');
@@ -3316,7 +3750,20 @@ function closeModal(result = false) {
   if (resolver) resolver(result);
 }
 
+function portalModalFocus(value) {
+  if (typeof value === 'string') return { selector: value, descriptionId: '' };
+  return value || {};
+}
+
+function preparePortalFormModal(card, descriptionId) {
+  if (!card) return;
+  card.classList?.remove('bulk-details-dialog');
+  if (descriptionId) card.setAttribute('aria-describedby', descriptionId);
+  else card.removeAttribute?.('aria-describedby');
+}
+
 function openPortalFormModal(title, kicker, bodyHtml, focusSelector) {
+  const focus = portalModalFocus(focusSelector);
   const active = document.activeElement;
   const backdrop = modalBackdrop();
   const content = modalContent();
@@ -3334,7 +3781,8 @@ function openPortalFormModal(title, kicker, bodyHtml, focusSelector) {
   state.ui.modal.open = true;
   state.ui.modal.restoreFocusTo = active;
   state.ui.modal.card = backdrop.querySelector('.modal-card');
-  const first = (focusSelector && content.querySelector(focusSelector)) || content.querySelector(FOCUSABLE_SELECTOR);
+  preparePortalFormModal(state.ui.modal.card, focus.descriptionId);
+  const first = (focus.selector && content.querySelector(focus.selector)) || content.querySelector(FOCUSABLE_SELECTOR);
   if (first) first.focus();
 }
 
@@ -3569,21 +4017,27 @@ function youtubeWriteFailure(action, error) {
   return { status: 'rejected', type: 'danger', message: messages[action] };
 }
 
+function finishYoutubeChannelModalLoad(target, mode, list, bulkChooser) {
+  if (bulkChooser && state.bulkDetails?.chooserTargetId !== target.id) return;
+  if (!state.ui.modal.open) return;
+  const activeForm = modalContent()?.querySelector('form[data-target-id]');
+  if (activeForm) saveYoutubeModalDraft(activeForm);
+  updatePortalFormModal(target.name, 'YouTube channel', renderYoutubeChannelModalBody(target, mode), 'select, input');
+  if (!list.ok) setChannelModalStatus(target.id, 'warning', 'Broadcast list could not load. Refresh it before creating or selecting a broadcast.');
+}
+
+async function openYoutubeChannelModal(target, mode) {
+  const bulkChooser = state.bulkDetails?.chooserTargetId === target.id;
+  state.selectedYoutubeTargetId = target.id;
+  openPortalFormModal(target.name, 'YouTube channel', renderYoutubeChannelModalBody(target, mode), 'select, input');
+  const list = await ensureYoutubeBroadcasts(target.id, { silent: true, withOutcome: true });
+  finishYoutubeChannelModalLoad(target, mode, list, bulkChooser);
+}
+
 async function openChannelModal(provider, targetId, mode = 'select') {
   const target = state.providerTargets.find((t) => t.id === targetId);
   if (!target) return;
-  if (provider === 'youtube') {
-    state.selectedYoutubeTargetId = targetId;
-    openPortalFormModal(target.name, 'YouTube channel', renderYoutubeChannelModalBody(target, mode), 'select, input');
-    const list = await ensureYoutubeBroadcasts(targetId, { silent: true, withOutcome: true });
-    if (state.ui.modal.open) {
-      const activeForm = modalContent()?.querySelector('form[data-target-id]');
-      if (activeForm) saveYoutubeModalDraft(activeForm);
-      updatePortalFormModal(target.name, 'YouTube channel', renderYoutubeChannelModalBody(target, mode), 'select, input');
-      if (!list.ok) setChannelModalStatus(targetId, 'warning', 'Broadcast list could not load. Refresh it before creating or selecting a broadcast.');
-    }
-    return;
-  }
+  if (provider === 'youtube') return openYoutubeChannelModal(target, mode);
   if (provider === 'facebook') {
     const destination = findDestinationById(targetId);
     openPortalFormModal(target.name, 'Facebook destination', `
@@ -3634,40 +4088,179 @@ function openCustomTargetModal(targetId) {
   `, 'input[name="name"]');
 }
 
+function bulkDetailTargets() {
+  return state.providerTargets.filter((target) => ['youtube', 'facebook'].includes(target.provider));
+}
+
+function bulkDetailEligible(target) {
+  return target.provider === 'facebook' || Boolean(findDestinationById(target.id)?.broadcast);
+}
+
+function resetBulkDetailsForWorkspace() {
+  if (state.bulkDetails && state.bulkDetails.workspaceId !== state.activeWorkspaceId) state.bulkDetails = null;
+}
+
+function bulkDetailsDraft() {
+  resetBulkDetailsForWorkspace();
+  if (!state.bulkDetails) state.bulkDetails = {
+    workspaceId: state.activeWorkspaceId, title: '', description: '', chooserTargetId: '',
+    targetIds: bulkDetailTargets().filter((target) => target.selected && bulkDetailEligible(target)).map((target) => target.id),
+    results: {}, restoreFocusTo: null
+  };
+  return state.bulkDetails;
+}
+
+function saveBulkDetailsDraft(fieldOrForm) {
+  const form = fieldOrForm?.id === 'modal-bulk-titles-form' ? fieldOrForm : fieldOrForm?.closest?.('#modal-bulk-titles-form');
+  if (!form) return;
+  const draft = bulkDetailsDraft();
+  draft.title = form.elements.title.value;
+  draft.description = form.elements.description.value;
+  draft.targetIds = Array.from(form.querySelectorAll('input[name="targetIds"]:checked')).map((input) => input.value);
+}
+
+function bulkDetailSelected() {
+  const draft = bulkDetailsDraft();
+  return bulkDetailTargets().filter((target) => draft.targetIds.includes(target.id) && bulkDetailEligible(target)
+    && draft.results[target.id]?.state !== 'success');
+}
+
+function bulkDetailSubmitState() {
+  const count = bulkDetailSelected().length;
+  if (isBusy('bulk-titles')) return { disabled: true, label: 'Updating…', reason: 'Updating selected channels.' };
+  if (isSetupLocked()) return { disabled: true, label: 'Update selected', reason: 'Stream details cannot be changed during an active session.' };
+  const results = Object.values(bulkDetailsDraft().results);
+  const allUpdated = [results.length > 0, results.every((result) => result.state === 'success'), !count].every(Boolean);
+  if (allUpdated) {
+    return { disabled: true, label: 'Updated', reason: 'Selected channels are updated. Close this dialog to start another update.' };
+  }
+  if (!bulkDetailTargets().some(bulkDetailEligible)) return { disabled: true, label: 'Update selected', reason: 'No eligible channels. Choose a YouTube event first.' };
+  if (!count) return { disabled: true, label: 'Update selected', reason: 'Select at least one eligible channel.' };
+  return { disabled: false, label: `${Object.values(bulkDetailsDraft().results).some((result) => result.state === 'failed') ? 'Retry' : 'Update'} ${countWithNoun(count, 'channel')}`, reason: '' };
+}
+
+function bulkDetailsLocked() { return isBusy('bulk-titles') || isSetupLocked(); }
+
+function bulkDetailRowDisabled(target, result) {
+  return [!bulkDetailEligible(target), bulkDetailsLocked(), result?.state === 'success'].some(Boolean);
+}
+
+function bulkDetailEligibilityLabel(target, eligible) {
+  if (target.provider === 'facebook') return 'Next-stream draft';
+  return eligible ? 'Event selected' : 'Choose an event first';
+}
+
+function renderBulkChooseEvent(target) {
+  if (bulkDetailEligible(target)) return '';
+  return `<button class="btn btn-secondary" type="button" data-action="bulk-choose-event" data-target-id="${escapeHtml(target.id)}" ${bulkDetailsLocked() ? 'disabled' : ''}>Choose event</button>`;
+}
+
+function renderBulkDetailResult(result) {
+  if (!result) return '';
+  return `<p class="bulk-detail-result ${result.state === 'failed' ? 'bulk-detail-error' : ''}" role="status">${result.state === 'success' ? 'Updated' : escapeHtml(result.message)}</p>`;
+}
+
+function renderBulkDetailRow(target) {
+  const draft = bulkDetailsDraft();
+  const eligible = bulkDetailEligible(target);
+  const result = draft.results[target.id];
+  const checked = draft.targetIds.includes(target.id) && eligible;
+  const provider = target.provider === 'youtube' ? 'YouTube' : 'Facebook';
+  const eligibility = bulkDetailEligibilityLabel(target, eligible);
+  return `<div class="bulk-detail-row">
+    <label class="bulk-detail-choice">
+      <input type="checkbox" name="targetIds" value="${escapeHtml(target.id)}" ${checked ? 'checked' : ''} ${bulkDetailRowDisabled(target, result) ? 'disabled' : ''}>
+      ${providerCardIcon(target.provider)}
+      <span class="bulk-detail-identity"><strong>${escapeHtml(target.name)}</strong><span>${provider}</span>
+        <span class="${!eligible ? 'bulk-detail-blocked' : ''}">${eligibility}</span></span>
+    </label>
+    ${renderBulkChooseEvent(target)}
+    ${renderBulkDetailResult(result)}
+  </div>`;
+}
+
+function bulkDetailSummary() {
+  const results = Object.values(bulkDetailsDraft().results);
+  const success = results.filter((result) => result.state === 'success').length;
+  const failed = results.filter((result) => result.state === 'failed').length;
+  if (!results.length) return '';
+  return `<p class="bulk-detail-summary" role="status" aria-live="polite">Updated ${success} of ${results.length} channels.${failed ? ` ${countWithNoun(failed, 'channel')} needs attention. Your edits are kept.` : ''}</p>`;
+}
+
 function openBulkTitlesModal() {
-  const targets = state.providerTargets.filter((t) => t.provider === 'youtube' || t.provider === 'facebook');
-  if (!targets.length) return;
-  openPortalFormModal('Update stream details', 'Channels', `
-    ${renderStatus('bulk-titles-modal')}
-    ${sessionLockCopy()}
-    <form id="modal-bulk-titles-form" class="channel-modal-form">
-      <label class="field-shell">
-        <span>Title</span>
-        <input class="form-control" type="text" name="title" maxlength="255" required placeholder="Sunday service">
-      </label>
-      <label class="field-shell">
-        <span>Description</span>
-        <textarea class="form-control" name="description" rows="3" maxlength="5000"></textarea>
-      </label>
-      <div class="channel-modal-section-sep">
-        <p class="field-label">Apply to channels</p>
-        ${targets.map((t) => {
-          const dest = findDestinationById(t.id);
-          const ytReady = t.provider !== 'youtube' || Boolean(dest?.broadcast);
-          return `
-            <label class="checkbox-line">
-              <input type="checkbox" name="targetIds" value="${escapeHtml(t.id)}" ${t.selected && ytReady ? 'checked' : ''} ${!ytReady ? 'disabled' : ''}>
-              <span>${escapeHtml(t.name)} (${escapeHtml(t.provider === 'youtube' ? 'YouTube' : 'Facebook')}${!ytReady ? ' — choose broadcast first' : ''})</span>
-            </label>
-          `;
-        }).join('')}
+  const draft = bulkDetailsDraft();
+  if (!state.ui.modal.open && !isBusy('bulk-titles')) beginFreshBulkDetails(draft);
+  const opener = state.ui.modal.open ? state.ui.modal.restoreFocusTo : document.activeElement;
+  const targets = bulkDetailTargets();
+  const submit = bulkDetailSubmitState();
+  openPortalFormModal('Update stream details', '', `
+    <p id="bulk-details-scope" class="section-copy">Update the selected event on YouTube or the next-stream draft on Facebook.</p>
+    ${bulkDetailSummary()}
+    <form id="modal-bulk-titles-form" class="channel-modal-form bulk-details-form">
+      <div class="bulk-details-body">
+        <label class="field-shell" for="bulk-details-title"><span>Title</span>
+          <input id="bulk-details-title" class="form-control" type="text" name="title" maxlength="255" required value="${escapeHtml(draft.title)}" ${isBusy('bulk-titles') ? 'disabled' : ''}>
+        </label>
+        <label class="field-shell" for="bulk-details-description"><span>Description (optional)</span>
+          <textarea id="bulk-details-description" class="form-control" name="description" rows="3" maxlength="5000" ${isBusy('bulk-titles') ? 'disabled' : ''}>${escapeHtml(draft.description)}</textarea>
+        </label>
+        <fieldset class="bulk-detail-targets"><legend>Apply to channels</legend>
+          <p class="section-copy">Choose where these details should be applied.</p>
+          ${targets.length ? targets.map(renderBulkDetailRow).join('') : '<p class="section-copy">No supported channels. Connect YouTube or Facebook to update stream details.</p>'}
+        </fieldset>
+        ${targets.some((target) => !bulkDetailEligible(target)) ? '<p class="bulk-detail-helper">Your edits will be kept while you choose an event.</p>' : ''}
       </div>
-      <div class="panel-actions panel-actions-wrap">
-        <button class="btn" type="submit" ${isSetupLocked() || isBusy('bulk-titles') ? 'disabled' : ''}>${isBusy('bulk-titles') ? 'Updating…' : 'Update selected'}</button>
-        <button class="btn btn-secondary" type="button" data-modal-action="cancel">Cancel</button>
+      <div class="bulk-details-footer">
+        <div><p id="bulk-details-count" aria-live="polite">${countWithNoun(bulkDetailSelected().length, 'channel')} selected</p>
+          <p id="bulk-details-reason" class="bulk-detail-helper">${submit.reason}</p></div>
+        <div class="panel-actions"><button class="btn btn-secondary" type="button" data-modal-action="cancel">Cancel</button>
+          <button id="bulk-details-submit" class="btn" type="submit" aria-describedby="bulk-details-count bulk-details-reason" ${submit.disabled ? 'disabled' : ''}>${submit.label}</button></div>
       </div>
     </form>
-  `, 'input[name="title"]');
+  `, { selector: '#bulk-details-title', descriptionId: 'bulk-details-scope' });
+  state.ui.modal.card?.classList?.add('bulk-details-dialog');
+  state.ui.modal.card?.setAttribute?.('aria-describedby', 'bulk-details-scope');
+  state.ui.modal.restoreFocusTo = opener;
+  draft.restoreFocusTo = opener;
+}
+
+function beginFreshBulkDetails(draft) {
+  const results = Object.values(draft.results);
+  if (results.length && results.every((result) => result.state === 'success')) draft.results = {};
+}
+
+function updateBulkDetailSelection(target) {
+  saveBulkDetailsDraft(target);
+  const submit = bulkDetailSubmitState();
+  const button = previewNode('bulk-details-submit');
+  if (button) { button.disabled = submit.disabled; button.textContent = submit.label; }
+  const count = previewNode('bulk-details-count');
+  const reason = previewNode('bulk-details-reason');
+  if (count) count.textContent = `${countWithNoun(bulkDetailSelected().length, 'channel')} selected`;
+  if (reason) reason.textContent = submit.reason;
+}
+
+async function chooseBulkDetailEvent(button) {
+  if (isBusy('bulk-titles') || isSetupLocked()) return;
+  saveBulkDetailsDraft(modalContent()?.querySelector('#modal-bulk-titles-form'));
+  const draft = bulkDetailsDraft();
+  draft.chooserTargetId = button.dataset.targetId;
+  const restore = state.ui.modal.restoreFocusTo;
+  const opening = openChannelModal('youtube', draft.chooserTargetId, 'select');
+  if (state.ui.modal.open) state.ui.modal.restoreFocusTo = restore;
+  await opening;
+}
+
+function returnToBulkDetailsAfterSelection(targetId) {
+  const draft = state.bulkDetails;
+  if (!draft) return false;
+  if (draft.workspaceId !== state.activeWorkspaceId) return false;
+  if (draft.chooserTargetId !== targetId) return false;
+  if (!findDestinationById(targetId)?.broadcast) return false;
+  draft.chooserTargetId = '';
+  if (!draft.targetIds.includes(targetId)) draft.targetIds.push(targetId);
+  openBulkTitlesModal();
+  return true;
 }
 
 function targetToggleEndpoint(target, nextSelected) {
@@ -4457,6 +5050,9 @@ function authFailureCopy(error) {
 }
 
 function clearLocalAccount() {
+  stopIncomingPreview();
+  incomingPreview.identity = '';
+  state.bulkDetails = null;
   if (state.ui?.modal?.open) closeModal(false);
   resetAuthFlow();
   authFeatureConfig = {};
@@ -4790,6 +5386,7 @@ function setYoutubeModalSubmit(submit, disabled, label) {
 
 function finishYoutubeModalCreateSuccess(targetId, outcome) {
   delete state.youtubeModalDrafts[targetId];
+  if (returnToBulkDetailsAfterSelection(targetId)) return outcome;
   const target = state.providerTargets.find((item) => item.id === targetId);
   if (target) updatePortalFormModal(target.name, 'YouTube channel', renderYoutubeChannelModalBody(target, 'select'), 'select, input');
   setChannelModalStatus(targetId, 'success', outcome.message);
@@ -4798,7 +5395,7 @@ function finishYoutubeModalCreateSuccess(targetId, outcome) {
 
 function finishYoutubeModalCreateFailure(targetId, outcome, submit) {
   setChannelModalStatus(targetId, outcome?.type || 'danger', outcome?.message || 'The broadcast could not be created. Your entries remain here.');
-  const reconcile = outcome?.status === 'unknown' || outcome?.status === 'refresh_failed';
+  const reconcile = youtubeOutcomeNeedsRefresh(outcome);
   setYoutubeModalSubmit(submit, isSetupLocked() || reconcile, reconcile ? 'Refresh before retrying' : 'Create & select');
   return outcome;
 }
@@ -4819,24 +5416,29 @@ async function submitModalYoutubeCreate(form) {
   return finishModalYoutubeCreate(targetId, await handleCreateBroadcast(form), submit);
 }
 
-function finishYoutubeModalMutationSuccess(targetId, outcome) {
+function finishYoutubeModalMutationSuccess(targetId, outcome, action) {
   delete state.youtubeModalDrafts[targetId];
+  if (action === 'select' && returnToBulkDetailsAfterSelection(targetId)) return outcome;
   closeModal(true);
   return outcome;
 }
 
 function finishYoutubeModalMutationFailure({ targetId, action, outcome, submit, fallbackMessage }) {
   setChannelModalStatus(targetId, outcome?.type || 'danger', outcome?.message || fallbackMessage);
-  const reconcile = outcome?.status === 'refresh_failed' || outcome?.status === 'unknown';
+  const reconcile = youtubeOutcomeNeedsRefresh(outcome);
   const labels = { select: 'Use selected broadcast', update: 'Save details' };
   const label = reconcile ? 'Refresh before retrying' : labels[action];
   setYoutubeModalSubmit(submit, isSetupLocked() || reconcile, label);
   return outcome;
 }
 
+function youtubeOutcomeNeedsRefresh(outcome) {
+  return ['unknown', 'refresh_failed'].includes(outcome?.status);
+}
+
 function finishYoutubeModalMutation(context) {
   if (!state.ui.modal.open) return context.outcome;
-  if (context.outcome?.status === 'success') return finishYoutubeModalMutationSuccess(context.targetId, context.outcome);
+  if (context.outcome?.status === 'success') return finishYoutubeModalMutationSuccess(context.targetId, context.outcome, context.action);
   return finishYoutubeModalMutationFailure(context);
 }
 
@@ -4907,38 +5509,68 @@ async function submitModalCustomTarget(form) {
 
 async function submitBulkTitleFor(target, id, title, description) {
   if (target.provider === 'facebook') {
-    await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${id}/metadata`, { title, description });
-    return;
+    return apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${id}/metadata`, { title, description });
   }
-  if (target.provider !== 'youtube') return;
+  if (target.provider !== 'youtube') throw new Error('This channel does not support stream details.');
   const dest = findDestinationById(id);
-  if (!dest?.broadcast) return;
-  await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${id}/broadcasts/update`, {
-    title, description,
-    privacyStatus: dest.broadcast.privacyStatus || 'private',
-    latencyPreference: dest.broadcast.latencyPreference || 'normal'
-  });
+  if (!dest?.broadcast) throw new Error('Choose an event first. Your edits are kept.');
+  return apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${id}/broadcasts/update`, bulkYoutubeMetadata(dest.broadcast, title, description));
+}
+
+function bulkYoutubeMetadata(broadcast, title, description) {
+  return { title, description, privacyStatus: broadcast.privacyStatus || 'private',
+    latencyPreference: broadcast.latencyPreference || 'normal' };
+}
+
+function bulkDetailsCurrent(draft) {
+  return state.bulkDetails === draft && state.activeWorkspaceId === draft.workspaceId;
+}
+
+async function applyBulkDetailTarget(target, draft) {
+  try {
+    const result = await submitBulkTitleFor(target, target.id, draft.title.trim(), draft.description.trim());
+    if (!result) throw new Error('The update could not be confirmed. Your edits are kept.');
+    if (bulkDetailsCurrent(draft)) draft.results[target.id] = { state: 'success' };
+  } catch (error) {
+    if (bulkDetailsCurrent(draft)) draft.results[target.id] = { state: 'failed', message: apiErrorMessage(error) };
+  }
+}
+
+function repaintBulkDetailOutcome(draft) {
+  if (!bulkDetailsCurrent(draft)) return;
+  if (!state.ui.modal.open) return;
+  if (modalContent()?.querySelector('#modal-bulk-titles-form')) openBulkTitlesModal();
+}
+
+function validBulkDetailTitle(form, draft) {
+  if (draft.title.trim()) return true;
+  form.elements.title.setCustomValidity?.('Enter a stream title.');
+  form.elements.title.reportValidity?.();
+  return false;
 }
 
 async function submitModalBulkTitles(form) {
-  const fd = new FormData(form);
-  const title = String(fd.get('title') || '').trim();
-  const description = String(fd.get('description') || '').trim();
-  const ids = fd.getAll('targetIds').map(String);
-  if (!title || !ids.length) return;
+  if (isBusy('bulk-titles') || isSetupLocked()) return;
+  saveBulkDetailsDraft(form);
+  const draft = bulkDetailsDraft();
+  const targets = bulkDetailSelected();
+  if (!validBulkDetailTitle(form, draft)) return;
+  if (!targets.length) { updateBulkDetailSelection(form); return; }
   setBusy('bulk-titles', true);
+  openBulkTitlesModal();
   try {
-    for (const id of ids) {
-      const target = state.providerTargets.find((item) => item.id === id);
-      if (!target) continue;
-      await submitBulkTitleFor(target, id, title, description);
+    for (const target of targets) {
+      if (!bulkDetailsCurrent(draft)) return;
+      await applyBulkDetailTarget(target, draft);
     }
-    await refreshWorkspaceAfterMutation('channels', 'Stream details updated across selected channels.');
-    if (state.ui.modal.open) closeModal(true);
-  } catch (error) {
-    setStatus('bulk-titles-modal', 'danger', apiErrorMessage(error));
-    if (state.ui.modal.open) openBulkTitlesModal();
-  } finally { setBusy('bulk-titles', false); }
+    await loadWorkspaceData({ silent: true });
+  } catch {
+    // Mutation outcomes remain authoritative even when the workspace refresh fails.
+    if (state.bulkDetails === draft) setStatus('channels', 'warning', 'Details were applied where reported. Workspace refresh could not complete.');
+  } finally {
+    setBusy('bulk-titles', false);
+    repaintBulkDetailOutcome(draft);
+  }
 }
 
 const SUBMIT_HANDLERS = {
@@ -4956,6 +5588,10 @@ const SUBMIT_HANDLERS = {
 };
 
 const CLICK_HANDLERS = {
+  'preview-play': () => toggleIncomingPreview(),
+  'preview-mute': () => togglePreviewMute(),
+  'preview-retry': () => retryIncomingPreview(),
+  'preview-fullscreen': () => fullscreenIncomingPreview(),
   'invite-member': () => openInviteMemberModal(),
   'member-change-role': (b) => openMemberRoleModal(b),
   'member-remove': (b) => confirmMemberRemoval(b),
@@ -5113,6 +5749,7 @@ async function handleSelectYoutubeTargetButton(button) {
 }
 
 const CLICK_ASYNC_HANDLERS = {
+  'bulk-choose-event': chooseBulkDetailEvent,
   'invitation-cancel': cancelInvitation,
   'invitation-accept': acceptPendingInvitation,
   'modal-yt-mode': handleModalYtMode,
@@ -5303,6 +5940,9 @@ function handleHashChange() {
 }
 
 function handleDraftInput(event) {
+  if (event.target.id === 'bulk-details-title') event.target.setCustomValidity('');
+  if (event.target.id === 'preview-volume') setPreviewVolume(event.target);
+  saveBulkDetailsDraft(event.target);
   if (event.target.matches('[data-draft-section]')) updateDraftFromInput(event.target);
   saveYoutubeModalDraft(event.target);
 }
@@ -5357,6 +5997,7 @@ const CHANGE_HANDLERS = [
 
 function handleDocumentChange(event) {
   const target = event.target;
+  if (target.closest?.('#modal-bulk-titles-form')) updateBulkDetailSelection(target);
   saveYoutubeModalDraft(target);
   const match = CHANGE_HANDLERS.find(([applies]) => applies(target));
   if (match) match[1](target);
@@ -5454,7 +6095,10 @@ function setupEventListeners() {
   state.listenersBound = true;
 
   window.addEventListener('focus', refreshWorkspaceWhenVisible);
-  document.addEventListener('visibilitychange', refreshWorkspaceWhenVisible);
+  document.addEventListener('visibilitychange', () => {
+    syncIncomingPreview();
+    refreshWorkspaceWhenVisible();
+  });
   setInterval(refreshWorkspaceWhenVisible, 10000);
 
   bindAuthControls();

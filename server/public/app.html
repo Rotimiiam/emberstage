@@ -549,15 +549,33 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
           <section id="overview-view" class="portal-view" data-view="overview" aria-labelledby="view-title">
             <div class="live-stage">
-              <section class="player-stage" aria-labelledby="player-stage-title">
+              <section class="player-stage incoming-preview" aria-labelledby="player-stage-title">
                 <div class="player-meta">
-                    <span id="active-session-chip" class="status-chip status-chip-muted">Checking session</span>
-                    <p id="command-stage-title" class="player-status-line">No signal</p>
+                  <h3 id="player-stage-title">Incoming preview</h3>
+                  <span id="preview-status" class="status-chip status-chip-muted" role="status" aria-live="polite">Preview unavailable</span>
+                  <span id="active-session-chip" hidden>Checking session</span>
+                  <p id="command-stage-title" hidden>No signal</p>
                 </div>
+                <p class="preview-scope">Private workspace monitor</p>
+                <div id="preview-player" class="preview-player">
                 <div class="player-frame">
-                  <video id="live-preview" class="live-preview" aria-label="Livestream preview"></video>
+                  <video id="live-preview" class="live-preview" aria-label="Incoming program preview" muted playsinline preload="none"></video>
+                  <div id="preview-empty" class="preview-empty">
+                    <strong id="preview-empty-title">Preview unavailable</strong>
+                    <p id="preview-empty-copy">Incoming preview is not enabled for this workspace.</p>
+                    <button id="preview-retry" class="btn btn-secondary" type="button" data-action="preview-retry" hidden>Retry preview</button>
+                  </div>
                 </div>
-                <p id="player-stage-title" class="player-preview-note">Preview unavailable. Watch the stream on your destination.</p>
+                <div id="preview-controls" class="preview-controls" hidden>
+                  <button id="preview-play" class="btn btn-secondary" type="button" data-action="preview-play">Pause preview</button>
+                  <button id="preview-mute" class="btn btn-secondary" type="button" data-action="preview-mute">Unmute preview</button>
+                  <label class="preview-volume">Preview volume <input id="preview-volume" aria-label="Preview volume" type="range" min="0" max="100" value="0"></label>
+                  <span id="preview-audio-status">Preview muted</span>
+                  <button id="preview-fullscreen" class="btn btn-secondary" type="button" data-action="preview-fullscreen">Fullscreen preview</button>
+                </div>
+                </div>
+                <p class="player-preview-note">Preview audio affects only this player, not your outgoing stream.</p>
+                <p id="preview-delay" class="player-preview-note" hidden>Expected preview delay: 6–10 seconds. Not measured yet.</p>
                 <div id="command-stage-grid" class="command-stage-grid sr-only" hidden></div>
               </section>
               <aside class="live-channel-rail" aria-label="Your channels">
@@ -640,6 +658,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   <div id="emberstage-loader-park" hidden></div>
 
   <script src="/app/sentry-browser.js"></script>
-  <script src="/app/app.js"></script>
+  <script src="/app/hls.light.min.js" defer></script>
+  <script src="/app/app.js" defer></script>
 </body>
 </html>
