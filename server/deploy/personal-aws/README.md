@@ -1,5 +1,36 @@
 # Dedicated personal AWS account portal
 
+## Live Phone Lens overlay (2026-12-03)
+
+The owner-authorized Lens update is live in release and manifest
+`faeb6416f3257a3384673f4b1b3257dbe011015b32007399bc89c44f199c6178`.
+Only `server/src/camera-rooms.js` changed over the Organizations/auth release
+`f90192aadce02f7fd6387bb7e3cee62f8f0c46e90316811cd00cc39e928995d1`.
+Its SHA256 is `c786de60ace65553da8b0cb66de9a04c4705e82bfc86e59d22ec1af558233053`;
+the other 62 manifest entries and installed dependencies remain unchanged.
+
+Controller commit `97e3b67` passed 22 focused synthetic tests and independent
+review. The exact guest transaction passed isolated actual-runtime smoke before
+switching, restarted the service, verified database identity/integrity and
+protected configuration, and committed. A separate read-only guest check verified
+all 63 live files, the committed journal, unchanged database metadata,
+dependencies, backup helper, runtime/nginx/systemd files and auth/billing readiness
+hashes. The service was active with zero automatic restarts. Both access sessions
+verified existing SSH host trust and removed their local ephemeral keys.
+
+The consumed controller SHA256 is
+`9ed22b4ea3592caef5499085a00019175ac95d7e30d5d77a331841ac9d6107b7`;
+smoke SHA256 is `6732273d13a6147a106f3a7d0969562f98f5fb92196b0ed735d3b5bee9fc7d98`.
+Retain the guest journal at
+`/var/backups/emberstage/lens-release-faeb6416f3257a3384673f4b1b3257dbe011015b32007399bc89c44f199c6178.json`
+and the prior release for separately checked code-only rollback. Do not replay
+the transaction or restore an older database.
+
+CodeScene is not green: its interactive EOF confirmation loop was terminated
+with exit 143, and retained complexity findings remain disclosed. This backend
+deployment does not establish Desk/APK installation, physical Lens switching or
+native platform acceptance. Sentry remains off.
+
 ## Live Google/Facebook account auth (2026-11-30)
 
 Owner-authorized release
