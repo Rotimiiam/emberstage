@@ -1,5 +1,54 @@
 # Dedicated personal AWS account portal
 
+## Live Organizations and launch remediation (2026-12-03)
+
+Owner-authorized release
+`f90192aadce02f7fd6387bb7e3cee62f8f0c46e90316811cd00cc39e928995d1`
+is **finalized** at https://account.emberstage.live/app. It overlays 11 exact
+runtime paths from `ce4f152` on retained base `6bec704f…`; the new 63-entry
+manifest is `bae34dd4e6bcb2c69d2f2c712cbcbdf76e1468b9142589b6b00b72197a862091`.
+No full-branch deployment, dependency installation, secret rotation or environment
+write occurred. Camera code and every unlisted file stayed byte-identical.
+
+Better Auth Organizations uses the existing workspaces/memberships, with an
+invitation table, six nullable columns, four indexes and deterministic slug/member
+backfills. The stopped-writer migration ran in one `BEGIN IMMEDIATE` transaction;
+every pre-existing column/row in all 34 original tables was fingerprint-preserved.
+The database inode remains `66305:310626`. Counts: 1 user/workspace/membership,
+20 devices, 2 device sessions, 1 auth session, 1 auth account, 0 invitations.
+No production test account, invitation, payment, provider reconnect or broadcast
+was created. Rollback is **code-only** to `6bec704f…`, retaining the upgraded DB;
+changed data or uncertain compatibility blocks the conservative rollback path.
+
+Launch contract: Google/Facebook account sign-in; no direct Twitch configuration;
+two-factor enrollment/setup unavailable, existing TOTP/backup-code login retained.
+Nango Twitch destinations remain separate. Approved UI references are Stitch
+`48d552a9304344808095e4e7bc3e0eb8` and `43439a0e0b614b6dbd9e0d5a4045d01b`.
+The portal includes member/invitation controls and the approved form, contrast,
+focus, YouTube error-retention and header/theme corrections.
+
+Host rehearsal used Node24.22.3, service UID/GID999:988, private mount/network/PID
+namespaces and private proc, with synthetic configuration and no external network.
+Schema/idempotence/old-schema compatibility passed; both old and new full startup
+preserved an upgraded database clone. Five real auth/plugin/router tests passed,
+including injected invitation mail, wrong-email/tenant/role/last-owner protections
+and the enrolled-user TOTP cookie/CSRF round trip. Source suite: 337/337;
+controller: 48 Python tests; schema runner: 26 Node tests. Served HTML/CSS/JS/Sentry
+hashes, protected files/environment/dependencies, integrity/FKs, active service
+with NRestarts0 and backup/Certbot timers passed. Work-browser sign-in page showed
+Google/Facebook only; authenticated production Members rendering was not exercised.
+
+Oracle GO covered controller `9e85fc65…` and final runner `9378ce0f…`.
+The subsequent `21208f3` terminal-journal traversal correction was directly reviewed
+and regression-tested, not independently re-reviewed. Executed controller SHA256:
+`b0dfa7a1d8e8ebfa4c8dce8f000e495f31e52f42b50af2626c26c120265745bb`.
+Runner: `9378ce0f8e2c3c66b7c4a444ea66b91dc637c3e5765c079fe2cc5ded392169ae`.
+Payload: `5d3b260fd01f38ddd6909c39b2965bf9178710effec0b049bcce88575643153b`;
+stage receipt: `2224f67b6b55fe5b60a01eb5acf9d63208de85e3b3c1214ee429d02557e35b1b`.
+The transaction under `/var/backups/emberstage/organizations-ce4f152/` is consumed;
+retain backups/artifacts, never replay it or restore an older database. The
+activation command took 10,998ms including its checks, not measured user downtime.
+
 ## Live code-health refactor release (2026-12-02)
 
 Owner-authorized release

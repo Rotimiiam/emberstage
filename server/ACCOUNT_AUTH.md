@@ -1,7 +1,20 @@
 # Account provider authentication
 
-The live portal uses Better Auth 1.7.29. Google/Facebook are enabled; Twitch is disabled.
+The live portal uses Better Auth 1.7.29. Google/Facebook are enabled; direct Twitch
+account sign-in is not configured. Twitch broadcast connections are separate.
 No Nango connection or streaming authorization can authenticate an account.
+
+## Live Organizations and launch contract (2026-12-03)
+
+Finalized release `f90192aadce02f7fd6387bb7e3cee62f8f0c46e90316811cd00cc39e928995d1`
+adds Organizations and the approved portal remediation to the retained refactor
+base. Workspace IDs, memberships, credentials and existing device/web sessions
+are preserved; schema/backfills are additive and transactional. Two-factor setup
+and enrollment are unavailable for launch, but already-enrolled accounts retain
+TOTP and backup-code login verification. Cookie/CSRF rotation and real
+invitation/member flows passed isolated target-runtime tests. No production
+invitation or test account was created. Deployment evidence and code-only rollback
+limitations are in `deploy/personal-aws/README.md`.
 
 ## Live Better Auth activation (2026-12-01)
 
@@ -70,7 +83,8 @@ Routes (session + CSRF + origin + rate limit + role gated):
 `POST /api/workspaces/:id/members/:memberId/role`,
 `POST /api/workspaces/:id/members/:memberId/remove`.
 Invitation mail is sent through the existing SES mailer and links to
-`/app#invite=<id>`, which the portal does not render yet.
+`/app#invite=<id>`. The portal renders an explicit invitation acceptance flow;
+visiting the link alone does not accept it.
 
 ## Better Auth runtime contract
 
