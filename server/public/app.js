@@ -3361,7 +3361,7 @@ function channelModalPrivacyOptions() {
 }
 
 function channelModalLatencyOptions() {
-  return YOUTUBE_LATENCY.map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join('');
+  return YOUTUBE_LATENCIES.map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join('');
 }
 
 function channelModalCreateForm(target) {
@@ -3425,7 +3425,7 @@ function channelModalUpdateOptions(current) {
   const latency = (current.latencyPreference || 'normal').toLowerCase();
   return {
     privacy: YOUTUBE_PRIVACY.map((o) => `<option value="${o.value}" ${privacy === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join(''),
-    latency: YOUTUBE_LATENCY.map((o) => `<option value="${o.value}" ${latency === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')
+    latency: YOUTUBE_LATENCIES.map((o) => `<option value="${o.value}" ${latency === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')
   };
 }
 

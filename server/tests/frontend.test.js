@@ -545,6 +545,18 @@ function youtubeCardContext(destination = {}) {
   return { context, state, target, render, dom };
 }
 
+test('YouTube channel modal create and update latency options render from the shared list', () => {
+  const { context } = youtubeCardContext();
+  const createOptions = vm.runInContext('channelModalLatencyOptions()', context);
+  const updateOptions = vm.runInContext('channelModalUpdateOptions({ privacyStatus: "public", latencyPreference: "low" })', context);
+
+  assert.match(createOptions, /value="normal"/);
+  assert.match(createOptions, /value="low"/);
+  assert.match(createOptions, /value="ultraLow"/);
+  assert.match(updateOptions.privacy, /value="public" selected/);
+  assert.match(updateOptions.latency, /value="low" selected/);
+});
+
 test('All provider targets share the compact card without unsupported planner actions', () => {
   for (const provider of ['facebook', 'twitch', 'custom']) {
     const { target, state, render } = youtubeCardContext({ delivery: null });
