@@ -669,6 +669,7 @@ test('YouTube channel modal create and update latency options render from the sh
 
 test('account sessions use nested Better Auth data without serializing session tokens into HTML', async () => {
   const { context } = youtubeCardContext();
+  const authHtml = fs.readFileSync(appJsPath.replace('app.js', 'app.html'), 'utf8');
   const host = { innerHTML: '' };
   const sessionToken = 'synthetic-session-token-never-in-markup';
   const sessions = [{
@@ -687,6 +688,8 @@ test('account sessions use nested Better Auth data without serializing session t
   assert.match(host.innerHTML, /Browser information: Synthetic browser/);
   assert.doesNotMatch(host.innerHTML, /synthetic-session-token-never-in-markup/);
   assert.doesNotMatch(host.innerHTML, /Set up two-factor|Turn off two-factor/);
+  assert.match(authHtml, /id="auth-security-title">Account sessions<\/h3>/);
+  assert.doesNotMatch(authHtml, /Two-factor and sessions/);
 
   let confirmation;
   context.openConfirmModal = async (options) => { confirmation = options; return true; };
