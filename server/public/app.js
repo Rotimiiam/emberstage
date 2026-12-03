@@ -87,6 +87,11 @@ const state = {
   customTargets: [],
   workspaceMembers: [],
   workspaceInvitations: [],
+  authSecuritySessions: [],
+  authSecurityNotice: null,
+  youtubeModalDrafts: {},
+  youtubeCreateNeedsRefresh: {},
+  youtubeListRefreshRequired: {},
   setup: { ingestServer: '', devices: [], stream: null, destinations: [] },
   selectedDeviceId: '',
   selectedYoutubeTargetId: '',
@@ -210,15 +215,15 @@ function parseDate(value) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+function localDateTimeText(date, includeYear) {
+  const options = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
+  if (includeYear) options.year = 'numeric';
+  return new Intl.DateTimeFormat(undefined, options).format(date);
+}
+
 function formatDateTime(value) {
   const date = parseDate(value);
-  if (!date) return '—';
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit'
-  }).format(date);
+  return date ? localDateTimeText(date, false) : '—';
 }
 
 function formatRelativeTime(value) {
@@ -277,14 +282,7 @@ function formatPlanPrice(plan) {
 
 function formatPaidUntil(value) {
   const date = parseDate(value);
-  if (!date) return 'No paid access recorded';
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit'
-  }).format(date);
+  return date ? localDateTimeText(date, true) : 'No paid access recorded';
 }
 
 function operatorMark(email) {
@@ -899,7 +897,7 @@ let authNotice = null;
 let verifiedEmail = '';
 let authFlow = { mode: '', email: '', methods: [] };
 let authFeatureConfig = {};
-const ACCOUNT_AUTH_PROVIDERS = ['google', 'facebook', 'twitch'];
+const ACCOUNT_AUTH_PROVIDERS = ['google', 'facebook'];
 let accountAuthConfig = {};
 let accountAuthPending = '';
 let accountAuthNavigationTimer = null;
@@ -1593,14 +1591,18 @@ async function returnDeskLink() {
 
 function loadWorkspaceData(options = {}) {
   const workspaceId = state.activeWorkspaceId;
-  if (!workspaceId) return Promise.resolve();
+  if (!workspaceId) return Promise.resolve(false);
   if (!options.force && workspaceDataLoad?.workspaceId === workspaceId) return workspaceDataLoad.promise;
   const load = { workspaceId };
-  load.promise = fetchWorkspaceData(options, workspaceId).finally(() => {
+  load.promise = fetchWorkspaceData(options, workspaceId).then(async (loaded) => {
+    if (!loaded) return false;
+    await returnDeskLink();
+    return true;
+  }).finally(() => {
     if (workspaceDataLoad === load) workspaceDataLoad = null;
   });
   workspaceDataLoad = load;
-  return load.promise.then(() => returnDeskLink());
+  return load.promise;
 }
 
 function clearConnectedProviderPendingStatuses() {
@@ -1661,7 +1663,7 @@ function paintWorkspaceHeader() {
 }
 
 async function fetchWorkspaceData(options, workspaceId) {
-  if (!state.activeWorkspaceId) return;
+  if (!state.activeWorkspaceId) return false;
   try {
     const [workspaceResult, setupResult, providersResult, targetsResult, customTargetsResult, billingResult, membersResult, invitationsResult] = await Promise.all([
       apiCall('GET', `/api/workspaces/${state.activeWorkspaceId}`),
@@ -1674,8 +1676,8 @@ async function fetchWorkspaceData(options, workspaceId) {
       apiCall('GET', `/api/workspaces/${state.activeWorkspaceId}/invitations`).catch(() => null)
     ]);
 
-    if (state.activeWorkspaceId !== workspaceId) return;
-    if (!state.user) return;
+    if (state.activeWorkspaceId !== workspaceId) return false;
+    if (!state.user) return false;
     applyWorkspacePayloads({ workspaceResult, setupResult, providersResult, targetsResult, customTargetsResult, billingResult,
       membersResult, invitationsResult });
     paintWorkspaceHeader();
@@ -1685,9 +1687,11 @@ async function fetchWorkspaceData(options, workspaceId) {
     updateLastSyncLabel();
 
     await loadSelectedYoutubeBroadcasts();
+    return true;
   } catch (error) {
     state.billing.summaryError = apiErrorMessage(error);
     if (!options.silent) showAlert(`Error loading workspace details: ${apiErrorMessage(error)}`);
+    return false;
   }
 }
 
@@ -2465,6 +2469,8 @@ function renderYoutubeLibraryCard(target, broadcasts, selectedId) {
 }
 
 function renderYoutubeCreateCard(currentBroadcast) {
+  const createPending = Boolean(state.youtubeCreateNeedsRefresh[state.selectedYoutubeTargetId] ||
+    state.youtubeListRefreshRequired[state.selectedYoutubeTargetId]);
   return `
           <details class="subordinate-shell studio-card" ${currentBroadcast ? '' : 'open'}>
             <summary>
@@ -2510,7 +2516,7 @@ function renderYoutubeCreateCard(currentBroadcast) {
                   </label>
                 </div>
                 <div class="panel-actions">
-                  <button class="btn" type="submit" ${isSetupLocked() || isBusy('youtube-create') ? 'disabled' : ''}>${isBusy('youtube-create') ? 'Creating…' : 'Create and bind broadcast'}</button>
+                  <button class="btn" type="submit" ${isSetupLocked() || isBusy('youtube-create') || createPending ? 'disabled' : ''}>${createPending ? 'Refresh before retrying' : isBusy('youtube-create') ? 'Creating…' : 'Create and bind broadcast'}</button>
                 </div>
               </form>
             </div>
@@ -2830,7 +2836,10 @@ function renderDevicesPanel() {
             <p class="section-copy">${escapeHtml(pairingBlocked || 'The dock uses this short-lived code once, then keeps its own device session.')}</p>
           </div>
           <form id="pairing-code-form" class="pairing-inline-form">
-            <input class="form-control" type="text" name="deviceName" value="${escapeHtml(state.linkCode?.deviceName || '')}" placeholder="Front left encoder" ${pairingNameDisabledAttr(pairingBlocked)}>
+            <label class="pairing-name-field" for="pairing-device-name">
+              <span>Device name</span>
+              <input id="pairing-device-name" class="form-control" type="text" name="deviceName" value="${escapeHtml(state.linkCode?.deviceName || '')}" placeholder="e.g. Main desk" ${pairingNameDisabledAttr(pairingBlocked)}>
+            </label>
             <button class="btn" type="submit" ${pairingSubmitDisabledAttr(pairingBlocked)}>${pairingSubmitLabel()}</button>
           </form>
           ${pairingLiveCard()}
@@ -3088,9 +3097,9 @@ function openInviteMemberModal() {
   openPortalFormModal('Invite a member', 'Workspace access', `
     <p class="section-copy">They will receive an email invitation. The invitation expires after seven days.</p>
     <label class="field-label" for="invite-email">Email address</label>
-    <input class="input" id="invite-email" type="email" autocomplete="off" placeholder="name@example.invalid">
+    <input class="form-control" id="invite-email" type="email" autocomplete="off" placeholder="name@example.invalid">
     <label class="field-label" for="invite-role">Workspace role</label>
-    <select class="input" id="invite-role">
+    <select class="form-control" id="invite-role">
       <option value="operator" selected>Operator</option>
       <option value="finance">Finance</option>
       <option value="owner">Owner</option>
@@ -3113,13 +3122,19 @@ function openMemberRoleModal(button) {
   openPortalFormModal('Change role', 'Workspace access', `
     <p class="section-copy">${escapeHtml(row.email || 'Member')}</p>
     <label class="field-label" for="member-role">Workspace role</label>
-    <select class="input" id="member-role">${options}</select>
-    <p class="member-rule">${escapeHtml(MEMBER_ROLE_HINTS.operator)}</p>
+    <select class="form-control" id="member-role">${options}</select>
+    <p class="member-rule" id="member-role-hint">${escapeHtml(MEMBER_ROLE_HINTS[memberRole(row.role)])}</p>
     <div class="panel-actions panel-actions-wrap">
       <button class="btn btn-secondary" type="button" data-modal-action="cancel">Cancel</button>
       <button class="btn" type="button" data-modal-action="member-role-submit" data-member-id="${escapeHtml(memberId)}">Save role</button>
     </div>
   `, '#member-role');
+}
+
+function updateMemberRoleHint(select) {
+  const hint = document.getElementById(`${select.id}-hint`);
+  const message = MEMBER_ROLE_HINTS[memberRole(select.value)];
+  if (hint && message) hint.textContent = message;
 }
 
 function confirmMemberRemoval(button) {
@@ -3339,6 +3354,12 @@ function openPortalFormModal(title, kicker, bodyHtml, focusSelector) {
   if (first) first.focus();
 }
 
+function updatePortalFormModal(title, kicker, bodyHtml, focusSelector) {
+  const restoreFocusTo = state.ui.modal.restoreFocusTo;
+  openPortalFormModal(title, kicker, bodyHtml, focusSelector);
+  state.ui.modal.restoreFocusTo = restoreFocusTo;
+}
+
 function youtubeModalCreateMode(mode, broadcasts, current) {
   if (mode === 'create') return true;
   if (mode === 'select') return false;
@@ -3356,42 +3377,80 @@ function channelModalTabs(target, createMode) {
   `;
 }
 
-function channelModalPrivacyOptions() {
-  return YOUTUBE_PRIVACY.map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join('');
+function channelModalDraft(targetId, mode, defaults) {
+  const saved = state.youtubeModalDrafts[targetId];
+  return saved?.mode === mode ? { ...defaults, ...saved.values } : defaults;
 }
 
-function channelModalLatencyOptions() {
-  return YOUTUBE_LATENCIES.map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join('');
+function youtubeModalForm(formOrField) {
+  if (String(formOrField?.id || '').startsWith('modal-youtube-')) return formOrField;
+  return formOrField?.closest?.('form');
+}
+
+function youtubeModalFormMode(form) {
+  return ({
+    'modal-youtube-create-form': 'create',
+    'modal-youtube-update-form': 'update',
+    'modal-youtube-select-form': 'select'
+  })[form?.id] || '';
+}
+
+function youtubeModalFormValues(form) {
+  const values = {};
+  for (const field of Array.from(form.elements || [])) {
+    if (!field.name || field.type === 'file') continue;
+    values[field.name] = field.value;
+  }
+  return values;
+}
+
+function saveYoutubeModalDraft(formOrField) {
+  const form = youtubeModalForm(formOrField);
+  const targetId = form?.dataset?.targetId;
+  const mode = youtubeModalFormMode(form);
+  if (!targetId || !mode) return;
+  const values = youtubeModalFormValues(form);
+  state.youtubeModalDrafts[targetId] = { mode, values };
+}
+
+function channelModalPrivacyOptions(selected = 'private') {
+  return YOUTUBE_PRIVACY.map((o) => `<option value="${o.value}" ${selected === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('');
+}
+
+function channelModalLatencyOptions(selected = 'normal') {
+  return YOUTUBE_LATENCIES.map((o) => `<option value="${o.value}" ${selected === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('');
 }
 
 function channelModalCreateForm(target) {
   const creating = isBusy('youtube-create');
+  const needsRefresh = Boolean(state.youtubeCreateNeedsRefresh[target.id] || state.youtubeListRefreshRequired[target.id]);
+  const draft = channelModalDraft(target.id, 'create', state.drafts.youtubeCreate);
   return `
       <form id="modal-youtube-create-form" class="channel-modal-form" data-target-id="${escapeHtml(target.id)}">
         <label class="field-shell">
           <span>Title</span>
-          <input class="form-control" type="text" name="title" maxlength="100" required placeholder="Sunday service">
+          <input class="form-control" type="text" name="title" maxlength="100" required value="${escapeHtml(draft.title || '')}" placeholder="Sunday service">
         </label>
         <label class="field-shell">
           <span>Description</span>
-          <textarea class="form-control" name="description" rows="3" maxlength="5000"></textarea>
+          <textarea class="form-control" name="description" rows="3" maxlength="5000">${escapeHtml(draft.description || '')}</textarea>
         </label>
         <div class="field-grid field-grid-2">
           <label class="field-shell">
             <span>Privacy</span>
             <select class="form-control" name="privacyStatus">
-              ${channelModalPrivacyOptions()}
+              ${channelModalPrivacyOptions(draft.privacyStatus || 'private')}
             </select>
           </label>
           <label class="field-shell">
             <span>Latency</span>
             <select class="form-control" name="latencyPreference">
-              ${channelModalLatencyOptions()}
+              ${channelModalLatencyOptions(draft.latencyPreference || 'normal')}
             </select>
           </label>
         </div>
         <div class="panel-actions panel-actions-wrap">
-          <button class="btn" type="submit" ${isSetupLocked() || creating ? 'disabled' : ''}>${creating ? 'Creating…' : 'Create & select'}</button>
+          <button class="btn" type="submit" ${isSetupLocked() || creating || needsRefresh ? 'disabled' : ''}>${needsRefresh ? 'Refresh before retrying' : creating ? 'Creating…' : 'Create & select'}</button>
           <button class="btn btn-secondary" type="button" data-modal-action="cancel">Cancel</button>
         </div>
       </form>
@@ -3404,13 +3463,14 @@ function channelModalBroadcastOptions(broadcasts, selectedId) {
 
 function channelModalSelectForm(target, broadcasts, selectedId) {
   const saving = isBusy(`select-broadcast-${target.id}`);
+  const draft = channelModalDraft(target.id, 'select', { broadcastId: selectedId });
   return `
       <form id="modal-youtube-select-form" class="channel-modal-form" data-target-id="${escapeHtml(target.id)}">
         <label class="field-shell">
           <span>Broadcast</span>
           <select class="form-control" name="broadcastId" ${isSetupLocked() ? 'disabled' : ''}>
             <option value="">Choose a broadcast…</option>
-            ${channelModalBroadcastOptions(broadcasts, selectedId)}
+            ${channelModalBroadcastOptions(broadcasts, draft.broadcastId || selectedId)}
           </select>
         </label>
         <div class="panel-actions panel-actions-wrap">
@@ -3430,18 +3490,19 @@ function channelModalUpdateOptions(current) {
 }
 
 function channelModalUpdateForm(target, current) {
-  const options = channelModalUpdateOptions(current);
+  const draft = channelModalDraft(target.id, 'update', current);
+  const options = channelModalUpdateOptions(draft);
   const saving = isBusy('youtube-update');
   return `
         <form id="modal-youtube-update-form" class="channel-modal-form channel-modal-section-sep" data-target-id="${escapeHtml(target.id)}">
           <p class="field-label">Selected broadcast details</p>
           <label class="field-shell">
             <span>Title</span>
-            <input class="form-control" type="text" name="title" maxlength="100" required value="${escapeHtml(current.title || '')}">
+            <input class="form-control" type="text" name="title" maxlength="100" required value="${escapeHtml(draft.title || '')}">
           </label>
           <label class="field-shell">
             <span>Description</span>
-            <textarea class="form-control" name="description" rows="3" maxlength="5000">${escapeHtml(current.description || '')}</textarea>
+            <textarea class="form-control" name="description" rows="3" maxlength="5000">${escapeHtml(draft.description || '')}</textarea>
           </label>
           <div class="field-grid field-grid-2">
             <label class="field-shell">
@@ -3480,11 +3541,48 @@ function renderYoutubeChannelModalBody(target, mode = 'select') {
   const createMode = youtubeModalCreateMode(mode, broadcasts, current);
   const body = createMode ? channelModalCreateForm(target) : channelModalSelectBody(target, broadcasts, selectedId, current);
   return `
-    ${renderStatus(`channel-modal-${target.id}`)}
+    ${channelModalStatusMarkup(target.id)}
     ${sessionLockCopy()}
     ${channelModalTabs(target, createMode)}
     ${body}
   `;
+}
+
+function channelModalStatusMarkup(targetId) {
+  const status = state.ui.statuses[`channel-modal-${targetId}`];
+  if (!status?.message) return '<div id="channel-modal-status" hidden></div>';
+  const role = status.type === 'danger' ? 'alert' : 'status';
+  return `<div id="channel-modal-status" class="inline-status inline-status-${escapeHtml(status.type)}" role="${role}">${escapeHtml(status.message)}</div>`;
+}
+
+function setChannelModalStatus(targetId, type, message) {
+  const key = `channel-modal-${targetId}`;
+  setStatus(key, type, message);
+  const host = modalContent()?.querySelector('#channel-modal-status');
+  if (!host) return;
+  host.className = `inline-status inline-status-${type}`;
+  host.setAttribute('role', type === 'danger' ? 'alert' : 'status');
+  host.textContent = String(message || '');
+  host.hidden = !message;
+}
+
+function clearChannelModalStatus(targetId) {
+  clearStatus(`channel-modal-${targetId}`);
+  const host = modalContent()?.querySelector('#channel-modal-status');
+  if (host) { host.textContent = ''; host.hidden = true; }
+}
+
+function youtubeWriteFailure(action, error) {
+  const definite = [400, 401, 403, 404, 409, 422].includes(Number(error?.status));
+  if (!definite) return { status: 'unknown', type: 'warning', message: action === 'create'
+    ? 'The result could not be confirmed. Refresh before retrying to avoid a duplicate.'
+    : 'The result could not be confirmed. Refresh before retrying.' };
+  const messages = {
+    create: 'YouTube did not create the broadcast. Your entries are unchanged. Try again.',
+    select: 'Broadcast selection was not saved. Your selection is still here. Try again.',
+    update: 'YouTube did not save the details. Your edits remain here. Try again.'
+  };
+  return { status: 'rejected', type: 'danger', message: messages[action] };
 }
 
 async function openChannelModal(provider, targetId, mode = 'select') {
@@ -3493,9 +3591,12 @@ async function openChannelModal(provider, targetId, mode = 'select') {
   if (provider === 'youtube') {
     state.selectedYoutubeTargetId = targetId;
     openPortalFormModal(target.name, 'YouTube channel', renderYoutubeChannelModalBody(target, mode), 'select, input');
-    await ensureYoutubeBroadcasts(targetId, { silent: true });
+    const list = await ensureYoutubeBroadcasts(targetId, { silent: true, withOutcome: true });
     if (state.ui.modal.open) {
-      openPortalFormModal(target.name, 'YouTube channel', renderYoutubeChannelModalBody(target, mode), 'select, input');
+      const activeForm = modalContent()?.querySelector('form[data-target-id]');
+      if (activeForm) saveYoutubeModalDraft(activeForm);
+      updatePortalFormModal(target.name, 'YouTube channel', renderYoutubeChannelModalBody(target, mode), 'select, input');
+      if (!list.ok) setChannelModalStatus(targetId, 'warning', 'Broadcast list could not load. Refresh it before creating or selecting a broadcast.');
     }
     return;
   }
@@ -3695,28 +3796,64 @@ function applyBroadcastResult(targetId, result) {
   hydrateDraftsFromBroadcast(selected);
 }
 
-async function ensureYoutubeBroadcasts(targetId, options = {}) {
-  if (!targetId) return [];
-  if (broadcastLoadSkipped(targetId, options)) return state.youtubeBroadcasts[targetId];
+function youtubeBroadcastLoadResult(targetId, options, loaded) {
+  const broadcasts = state.youtubeBroadcasts[targetId] || [];
+  return options.withOutcome ? { ok: loaded, broadcasts } : broadcasts;
+}
+
+function cachedYoutubeBroadcastResult(targetId, options) {
+  const broadcasts = state.youtubeBroadcasts[targetId] || [];
+  return options.withOutcome ? { ok: Array.isArray(state.youtubeBroadcasts[targetId]), broadcasts } : broadcasts;
+}
+
+function reconcilePendingYoutubeCreate(targetId, result) {
+  const pending = state.youtubeCreateNeedsRefresh[targetId];
+  const confirmed = pending?.broadcastId && result.broadcasts?.some((broadcast) => broadcast.id === pending.broadcastId);
+  if (confirmed) delete state.youtubeCreateNeedsRefresh[targetId];
+}
+
+async function loadYoutubeBroadcasts(targetId, options) {
   setBusy(`load-broadcasts-${targetId}`, true, { visual: options.silent !== true });
   renderYouTubeStudio();
+  let loaded = false;
   try {
     const result = await apiCall('GET', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${targetId}/broadcasts`);
     applyBroadcastResult(targetId, result);
+    reconcilePendingYoutubeCreate(targetId, result);
+    delete state.youtubeListRefreshRequired[targetId];
+    loaded = true;
     if (!options.silent) setStatus(`broadcast-list-${targetId}`, 'success', 'Broadcast list refreshed.');
   } catch (error) {
+    state.youtubeListRefreshRequired[targetId] = true;
     if (!options.silent) setStatus(`broadcast-list-${targetId}`, 'danger', apiErrorMessage(error));
   } finally {
     setBusy(`load-broadcasts-${targetId}`, false);
     renderYouTubeStudio();
   }
-  return state.youtubeBroadcasts[targetId] || [];
+  return youtubeBroadcastLoadResult(targetId, options, loaded);
+}
+
+async function ensureYoutubeBroadcasts(targetId, options = {}) {
+  if (!targetId) return options.withOutcome ? { ok: false, broadcasts: [] } : [];
+  if (broadcastLoadSkipped(targetId, options)) return cachedYoutubeBroadcastResult(targetId, options);
+  return loadYoutubeBroadcasts(targetId, options);
+}
+
+async function refreshYoutubeBroadcastList(targetId) {
+  if (Array.isArray(state.youtubeBroadcasts[targetId])) {
+    return { ok: true, broadcasts: state.youtubeBroadcasts[targetId] };
+  }
+  return ensureYoutubeBroadcasts(targetId, { force: true, silent: true, withOutcome: true });
 }
 
 async function refreshWorkspaceAfterMutation(statusKey, message) {
-  await loadWorkspaceData({ silent: true });
-  if (statusKey && message) setStatus(statusKey, 'success', message);
-  renderApp();
+  try {
+    const loaded = await loadWorkspaceData({ silent: true });
+    if (!loaded) return false;
+    if (statusKey && message) setStatus(statusKey, 'success', message);
+    renderApp();
+    return true;
+  } catch { return false; }
 }
 
 async function copyText(value, successMessage, failureKey) {
@@ -4000,26 +4137,65 @@ function broadcastCreatePayload(form) {
   };
 }
 
+function youtubeCreateGuard(target) {
+  if (!target) return { status: 'rejected', type: 'danger', message: 'Choose a YouTube channel first.', render: false };
+  if (state.youtubeListRefreshRequired[target.id]) {
+    return { status: 'unknown', type: 'warning', message: 'Refresh the broadcast list before creating to avoid making a duplicate.', render: true };
+  }
+  if (state.youtubeCreateNeedsRefresh[target.id]) {
+    return { status: 'unknown', type: 'warning', message: 'A previous create result still needs reconciliation. Refresh the broadcast list or select the created broadcast before trying again.', render: true };
+  }
+  return null;
+}
+
+function youtubeCreateValidation(payload) {
+  return payload.title ? null : { status: 'rejected', type: 'danger', message: 'A title is required to create a YouTube broadcast.' };
+}
+
+async function persistYoutubeBroadcastCreate(target, payload) {
+  const result = await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${target.id}/broadcasts`, payload);
+  const broadcastId = String(result?.broadcast?.id || '');
+  state.youtubeBroadcastSelections[target.id] = broadcastId;
+  state.youtubeBroadcasts[target.id] = null;
+  await refreshWorkspaceAfterMutation(null, '');
+  const refreshed = await refreshYoutubeBroadcastList(target.id);
+  const confirmed = broadcastId && refreshed.ok && refreshed.broadcasts.some((broadcast) => broadcast.id === broadcastId);
+  if (!confirmed) {
+    const message = 'Broadcast created, but the list could not confirm it. Refresh before retrying to avoid creating a duplicate.';
+    state.youtubeCreateNeedsRefresh[target.id] = { broadcastId, title: payload.title };
+    return { status: 'refresh_failed', type: 'warning', message, result };
+  }
+  delete state.youtubeCreateNeedsRefresh[target.id];
+  return { status: 'success', type: 'success', message: `Broadcast created and selected for ${target.name}.`, result };
+}
+
 async function handleCreateBroadcast(form) {
   const target = selectedYoutubeTarget();
-  if (!target) return;
+  const guard = youtubeCreateGuard(target);
+  if (guard) {
+    if (target) setStatus('youtube-create', guard.type, guard.message);
+    if (guard.render) renderYouTubeStudio();
+    return guard;
+  }
   const payload = broadcastCreatePayload(form);
-  if (!payload.title) {
-    setStatus('youtube-create', 'danger', 'A title is required to create a YouTube broadcast.');
+  const validation = youtubeCreateValidation(payload);
+  if (validation) {
+    setStatus('youtube-create', validation.type, validation.message);
     renderYouTubeStudio();
-    return;
+    return validation;
   }
   setBusy('youtube-create', true);
   setStatus('youtube-create', 'pending', `Creating a broadcast for ${target.name}…`);
   renderYouTubeStudio();
   try {
-    const result = await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${target.id}/broadcasts`, payload);
-    state.youtubeBroadcastSelections[target.id] = result?.broadcast?.id || '';
-    state.youtubeBroadcasts[target.id] = null;
-    await refreshWorkspaceAfterMutation('youtube-create', `Broadcast created and selected for ${target.name}.`);
-    await ensureYoutubeBroadcasts(target.id, { force: true, silent: true });
+    const outcome = await persistYoutubeBroadcastCreate(target, payload);
+    setStatus('youtube-create', outcome.type, outcome.message);
+    return outcome;
   } catch (error) {
-    setStatus('youtube-create', 'danger', apiErrorMessage(error));
+    const failure = youtubeWriteFailure('create', error);
+    if (failure.status === 'unknown') state.youtubeCreateNeedsRefresh[target.id] = { broadcastId: '', title: payload.title };
+    setStatus('youtube-create', failure.type, failure.message);
+    return failure;
   } finally {
     setBusy('youtube-create', false);
     renderYouTubeStudio();
@@ -4027,16 +4203,31 @@ async function handleCreateBroadcast(form) {
 }
 
 async function handleSelectBroadcast(targetId, broadcastId) {
+  if (!broadcastId) return { status: 'rejected', type: 'danger', message: 'Choose a broadcast first.' };
   setBusy(`select-broadcast-${targetId}`, true);
   setStatus(`broadcast-list-${targetId}`, 'pending', 'Selecting broadcast…');
   renderYouTubeStudio();
   try {
     const result = await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${targetId}/broadcasts/select`, { broadcastId });
     state.youtubeBroadcastSelections[targetId] = result?.broadcast?.id || broadcastId;
-    await refreshWorkspaceAfterMutation('youtube-update', 'Broadcast selection updated.');
-    await ensureYoutubeBroadcasts(targetId, { force: true, silent: true });
+    state.youtubeBroadcasts[targetId] = null;
+    await refreshWorkspaceAfterMutation(null, '');
+    const refreshed = await refreshYoutubeBroadcastList(targetId);
+    if (!refreshed.ok) {
+      const message = 'Broadcast selection was saved, but the list could not refresh. Refresh before retrying.';
+      setStatus('youtube-update', 'warning', message);
+      return { status: 'refresh_failed', type: 'warning', message, result };
+    }
+    if (state.youtubeCreateNeedsRefresh[targetId] && refreshed.broadcasts.some((broadcast) => broadcast.id === broadcastId)) {
+      delete state.youtubeCreateNeedsRefresh[targetId];
+    }
+    const message = 'Broadcast selection updated.';
+    setStatus('youtube-update', 'success', message);
+    return { status: 'success', type: 'success', message, result };
   } catch (error) {
-    setStatus(`broadcast-list-${targetId}`, 'danger', apiErrorMessage(error));
+    const failure = youtubeWriteFailure('select', error);
+    setStatus(`broadcast-list-${targetId}`, failure.type, failure.message);
+    return failure;
   } finally {
     setBusy(`select-broadcast-${targetId}`, false);
     renderYouTubeStudio();
@@ -4047,20 +4238,32 @@ async function handleUpdateBroadcast(form) {
   const target = selectedYoutubeTarget();
   const broadcast = selectedYoutubeBroadcast();
   if (!target || !broadcast) {
-    setStatus('youtube-update', 'danger', 'Select a broadcast before saving details.');
+    const message = 'Select a broadcast before saving details.';
+    setStatus('youtube-update', 'danger', message);
     renderYouTubeStudio();
-    return;
+    return { status: 'rejected', type: 'danger', message };
   }
   const payload = broadcastMetadataPayload(new FormData(form));
   setBusy('youtube-update', true);
   setStatus('youtube-update', 'pending', 'Saving YouTube broadcast details…');
   renderYouTubeStudio();
   try {
-    await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${target.id}/broadcasts/update`, payload);
-    await refreshWorkspaceAfterMutation('youtube-update', 'Broadcast details saved.');
-    await ensureYoutubeBroadcasts(target.id, { force: true, silent: true });
+    const result = await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/providers/targets/${target.id}/broadcasts/update`, payload);
+    state.youtubeBroadcasts[target.id] = null;
+    await refreshWorkspaceAfterMutation(null, '');
+    const refreshed = await refreshYoutubeBroadcastList(target.id);
+    if (!refreshed.ok) {
+      const message = 'Broadcast details were saved, but the list could not refresh. Refresh before retrying.';
+      setStatus('youtube-update', 'warning', message);
+      return { status: 'refresh_failed', type: 'warning', message, result };
+    }
+    const message = 'Broadcast details saved.';
+    setStatus('youtube-update', 'success', message);
+    return { status: 'success', type: 'success', message, result };
   } catch (error) {
-    setStatus('youtube-update', 'danger', apiErrorMessage(error));
+    const failure = youtubeWriteFailure('update', error);
+    setStatus('youtube-update', failure.type, failure.message);
+    return failure;
   } finally {
     setBusy('youtube-update', false);
     renderYouTubeStudio();
@@ -4213,44 +4416,34 @@ function canOpenBillingPortal() {
   return isBillingManager() && Boolean(getWorkspaceSubscription().manageAvailable);
 }
 
-async function handleBillingCheckout() {
-  if (isBusy('billing-checkout') || !canStartCheckout()) return;
-  setBusy('billing-checkout', true);
-  setStatus('billing', 'pending', 'Checking upgrade availability…');
+async function openBillingDestination({ busyKey, available, endpoint, pendingMessage, missingUrlMessage }) {
+  if (isBusy(busyKey) || !available) return;
+  setBusy(busyKey, true);
+  setStatus('billing', 'pending', pendingMessage);
   renderSubscriptionPanel();
   try {
-    const result = await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/billing/checkout`);
+    const result = await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/billing/${endpoint}`);
     if (result?.url) {
       window.location.href = result.url;
       return;
     }
-    throw new Error('Billing checkout URL was not returned.');
+    throw new Error(missingUrlMessage);
   } catch (error) {
     setStatus('billing', 'danger', apiErrorMessage(error));
   } finally {
-    setBusy('billing-checkout', false);
+    setBusy(busyKey, false);
     renderSubscriptionPanel();
   }
 }
 
+async function handleBillingCheckout() {
+  return openBillingDestination({ busyKey: 'billing-checkout', available: canStartCheckout(), endpoint: 'checkout',
+    pendingMessage: 'Checking upgrade availability…', missingUrlMessage: 'Billing checkout URL was not returned.' });
+}
+
 async function handleBillingPortal() {
-  if (isBusy('billing-portal') || !canOpenBillingPortal()) return;
-  setBusy('billing-portal', true);
-  setStatus('billing', 'pending', 'Opening billing portal…');
-  renderSubscriptionPanel();
-  try {
-    const result = await apiCall('POST', `/api/workspaces/${state.activeWorkspaceId}/billing/portal`);
-    if (result?.url) {
-      window.location.href = result.url;
-      return;
-    }
-    throw new Error('Billing portal URL was not returned.');
-  } catch (error) {
-    setStatus('billing', 'danger', apiErrorMessage(error));
-  } finally {
-    setBusy('billing-portal', false);
-    renderSubscriptionPanel();
-  }
+  return openBillingDestination({ busyKey: 'billing-portal', available: canOpenBillingPortal(), endpoint: 'portal',
+    pendingMessage: 'Opening billing portal…', missingUrlMessage: 'Billing portal URL was not returned.' });
 }
 
 function isUserInteracting() {
@@ -4293,6 +4486,8 @@ function clearLocalAccount() {
   state.billing.summaryError = '';
   state.billing.stickyNotice = null;
   state.providers = {};
+  state.authSecuritySessions = [];
+  state.authSecurityNotice = null;
   state.providerTargets = [];
   state.customTargets = [];
   state.setup = { ingestServer: '', devices: [], stream: null, destinations: [] };
@@ -4301,6 +4496,9 @@ function clearLocalAccount() {
   state.youtubeBroadcasts = {};
   state.youtubeBroadcastSelections = {};
   state.youtubeThumbnailFiles = {};
+  state.youtubeModalDrafts = {};
+  state.youtubeCreateNeedsRefresh = {};
+  state.youtubeListRefreshRequired = {};
   state.ingestCredentials = null;
   state.linkCode = null;
   state.bulkResults = [];
@@ -4506,106 +4704,183 @@ async function handleTwoFactorVerify(useBackup = false) {
   setAuthFlowStatus('auth-two-factor-status', 'info', 'Verifying…');
   try {
     const path = useBackup ? '/api/auth/two-factor/verify-backup-code' : '/api/auth/two-factor/verify-totp';
-    await apiCall('POST', path, useBackup ? { backupCode: value } : { code: value });
+    await apiCall('POST', path, { code: value });
     await afterAuthSuccess();
   } catch (error) {
     setAuthFlowStatus('auth-two-factor-status', 'danger', apiErrorMessage(error));
   }
 }
 
-function authSessionRow(session, index) {
-  const label = session.userAgent ? String(session.userAgent).slice(0, 60) : `Session ${index + 1}`;
-  const id = String(session.id || session.token || index);
-  return `<div class="auth-session-row"><div><strong>${escapeHtml(label)}</strong><span>${escapeHtml(session.createdAt ? formatDateTime(session.createdAt) : 'Active session')}</span></div><div class="auth-session-actions"><button class="btn btn-secondary btn-compact" type="button" data-action="auth-session-switch" data-session-id="${escapeHtml(id)}">Use this session</button><button class="btn btn-secondary btn-compact" type="button" data-action="auth-session-revoke" data-session-id="${escapeHtml(id)}">Revoke</button></div></div>`;
+function sessionDateCopy(value) {
+  return value ? formatDateTime(value) : 'Not provided';
 }
 
-function twoFactorCopy(features) {
-  if (features.twoFactor) return 'Add a second step to sign-in with your authenticator app.';
-  return 'Two-factor setup is unavailable.';
+function authSessionRow(entry, index) {
+  const session = entry?.session || {};
+  const email = entry?.user?.email || `Account ${index + 1}`;
+  const browser = session.userAgent ? String(session.userAgent).slice(0, 96) : 'Not provided';
+  const unavailable = session.token ? '' : ' disabled';
+  return `<div class="auth-session-row">
+    <div class="auth-session-info"><strong>${escapeHtml(email)}</strong>
+      <span>Session created: ${escapeHtml(sessionDateCopy(session.createdAt))}</span>
+      <span>Session expires: ${escapeHtml(sessionDateCopy(session.expiresAt))}</span>
+      <span>Browser information: ${escapeHtml(browser)}</span>
+    </div>
+    <div class="auth-session-actions">
+      <button class="btn btn-secondary btn-compact" type="button" data-action="auth-session-switch" data-session-index="${index}" aria-label="Use session for ${escapeHtml(email)}"${unavailable}>Use this session</button>
+      <button class="btn btn-secondary btn-compact" type="button" data-action="auth-session-revoke" data-session-index="${index}" aria-label="Revoke session for ${escapeHtml(email)}"${unavailable}>Revoke</button>
+    </div>
+  </div>`;
 }
 
-function twoFactorDisabledAttr(features) {
-  return features.twoFactor ? '' : 'disabled';
+function authSessionTokenForButton(button) {
+  const index = Number(button?.dataset?.sessionIndex);
+  if (!Number.isInteger(index) || index < 0) return '';
+  return String(state.authSecuritySessions[index]?.session?.token || '');
 }
 
 function securitySessionRows(sessions) {
   const list = Array.isArray(sessions) ? sessions : sessions?.sessions || [];
-  return list.map(authSessionRow).join('');
+  state.authSecuritySessions = list.filter((entry) => entry?.session && entry?.user);
+  return state.authSecuritySessions.map(authSessionRow).join('');
 }
 
 async function renderAuthSecurityPanel() {
   const host = document.getElementById('auth-security-panel');
   if (!host) return;
-  host.innerHTML = '<p class="section-copy">Loading account security…</p>';
+  host.innerHTML = '<p class="section-copy">Loading saved sign-in sessions…</p>';
   try {
-    const [config, sessions] = await Promise.all([
-      apiCall('GET', '/api/auth/config').catch(() => ({})),
-      apiCall('GET', '/api/auth/multi-session/list').catch(() => [])
-    ]);
-    const features = config?.features || {};
+    const sessions = await apiCall('GET', '/api/auth/multi-session/list');
     const rows = securitySessionRows(sessions);
     host.innerHTML = `
-      <p class="section-copy">${twoFactorCopy(features)}</p>
-      <div class="panel-actions panel-actions-wrap">
-        <button class="btn" type="button" data-action="auth-2fa-enable" ${twoFactorDisabledAttr(features)}>Set up two-factor</button>
-        <button class="btn btn-secondary" type="button" data-action="auth-2fa-disable" ${twoFactorDisabledAttr(features)}>Turn off two-factor</button>
-      </div>
-      <p class="field-label">Active sessions</p>
-      ${rows || '<p class="section-copy">No other active sessions.</p>'}
+      <p class="section-copy">Manage saved sign-in sessions in this browser. Revoking a session signs out that account here.</p>
+      ${state.authSecurityNotice ? `<div class="inline-status inline-status-${escapeHtml(state.authSecurityNotice.type)}" role="status">${escapeHtml(state.authSecurityNotice.message)}</div>` : ''}
+      <p class="field-label">Account sessions</p>
+      ${rows || '<p class="section-copy">No saved account sessions.</p>'}
     `;
+    state.authSecurityNotice = null;
   } catch (error) {
-    host.innerHTML = '<p class="section-copy">Account security is unavailable right now.</p>';
+    state.authSecuritySessions = [];
+    host.innerHTML = `<p class="section-copy">Saved sign-in sessions are unavailable right now.</p><div class="inline-status inline-status-danger" role="alert">${escapeHtml(apiErrorMessage(error))}</div>`;
+    state.authSecurityNotice = null;
   }
 }
 
-async function handleEnableTwoFactor() {
-  const confirmed = await openConfirmModal({ title: 'Set up two-factor?', copy: 'You will scan a QR code and save backup codes. Nothing changes until you verify a code.', confirmLabel: 'Set up', cancelLabel: 'Cancel' });
-  if (!confirmed) return;
-  try {
-    const result = await apiCall('POST', '/api/auth/two-factor/enable', {});
-    openPortalFormModal('Set up two-factor', 'Account security', `
-      <p class="section-copy">Scan this QR code with your authenticator app, or enter the manual key.</p>
-      <div class="auth-code-secret">${escapeHtml(result?.secret || 'Available in your authenticator setup')}</div>
-      <p class="section-copy">${escapeHtml(result?.totpURI || '')}</p>
-      <p class="field-label">Backup codes (save your real codes)</p>
-      <pre class="auth-backup-codes">${escapeHtml((result?.backupCodes || []).join('\n') || '•••••• ••••••')}</pre>
-      <div class="panel-actions panel-actions-wrap"><button class="btn" type="button" data-modal-action="confirm">Done</button></div>
-    `);
-  } catch (error) { showAuthNotice('danger', apiErrorMessage(error)); }
+function setAuthSecurityError(error) {
+  state.authSecurityNotice = { type: 'danger', message: apiErrorMessage(error) };
+  return renderAuthSecurityPanel();
 }
 
-async function handleDisableTwoFactor() {
-  const confirmed = await openConfirmModal({ title: 'Turn off two-factor?', copy: 'Your account will sign in with your password only. This needs a recent sign-in.', confirmLabel: 'Turn off', cancelLabel: 'Cancel', confirmTone: 'danger' });
-  if (!confirmed) return;
+async function changeAccountSession(path, sessionToken) {
   try {
-    await apiCall('POST', '/api/auth/two-factor/disable', {});
-    await renderAuthSecurityPanel();
-  } catch (error) { showAuthNotice('danger', apiErrorMessage(error)); }
+    await apiCall('POST', path, { sessionToken });
+    state.authSecuritySessions = [];
+    await init();
+  } catch (error) { await setAuthSecurityError(error); }
+}
+
+async function handleAuthSessionSwitch(button) {
+  const sessionToken = authSessionTokenForButton(button);
+  if (sessionToken) await changeAccountSession('/api/auth/multi-session/set-active', sessionToken);
+}
+
+async function handleAuthSessionRevoke(button) {
+  const sessionToken = authSessionTokenForButton(button);
+  if (!sessionToken) return;
+  const confirmed = await openConfirmModal({
+    title: 'Revoke this session?',
+    copy: 'This signs out the selected session. If you are using it, you will need to sign in again. Account data is not deleted.',
+    confirmLabel: 'Revoke session',
+    cancelLabel: 'Cancel',
+    confirmTone: 'danger'
+  });
+  if (!confirmed) return;
+  await changeAccountSession('/api/auth/multi-session/revoke', sessionToken);
+}
+
+function setYoutubeModalSubmit(submit, disabled, label) {
+  if (!submit) return;
+  submit.disabled = disabled;
+  submit.textContent = label;
+}
+
+function finishYoutubeModalCreateSuccess(targetId, outcome) {
+  delete state.youtubeModalDrafts[targetId];
+  const target = state.providerTargets.find((item) => item.id === targetId);
+  if (target) updatePortalFormModal(target.name, 'YouTube channel', renderYoutubeChannelModalBody(target, 'select'), 'select, input');
+  setChannelModalStatus(targetId, 'success', outcome.message);
+  return outcome;
+}
+
+function finishYoutubeModalCreateFailure(targetId, outcome, submit) {
+  setChannelModalStatus(targetId, outcome?.type || 'danger', outcome?.message || 'The broadcast could not be created. Your entries remain here.');
+  const reconcile = outcome?.status === 'unknown' || outcome?.status === 'refresh_failed';
+  setYoutubeModalSubmit(submit, isSetupLocked() || reconcile, reconcile ? 'Refresh before retrying' : 'Create & select');
+  return outcome;
+}
+
+function finishModalYoutubeCreate(targetId, outcome, submit) {
+  if (!state.ui.modal.open) return outcome;
+  if (outcome?.status === 'success') return finishYoutubeModalCreateSuccess(targetId, outcome);
+  return finishYoutubeModalCreateFailure(targetId, outcome, submit);
 }
 
 async function submitModalYoutubeCreate(form) {
   const targetId = form.dataset.targetId;
   state.selectedYoutubeTargetId = targetId;
-  await handleCreateBroadcast(form);
-  if (state.ui.modal.open) {
-    const t = state.providerTargets.find((item) => item.id === targetId);
-    if (t) openPortalFormModal(t.name, 'YouTube channel', renderYoutubeChannelModalBody(t, 'select'));
-  }
+  saveYoutubeModalDraft(form);
+  clearChannelModalStatus(targetId);
+  const submit = form.querySelector('button[type="submit"]');
+  setYoutubeModalSubmit(submit, true, 'Creating…');
+  return finishModalYoutubeCreate(targetId, await handleCreateBroadcast(form), submit);
+}
+
+function finishYoutubeModalMutationSuccess(targetId, outcome) {
+  delete state.youtubeModalDrafts[targetId];
+  closeModal(true);
+  return outcome;
+}
+
+function finishYoutubeModalMutationFailure({ targetId, action, outcome, submit, fallbackMessage }) {
+  setChannelModalStatus(targetId, outcome?.type || 'danger', outcome?.message || fallbackMessage);
+  const reconcile = outcome?.status === 'refresh_failed' || outcome?.status === 'unknown';
+  const labels = { select: 'Use selected broadcast', update: 'Save details' };
+  const label = reconcile ? 'Refresh before retrying' : labels[action];
+  setYoutubeModalSubmit(submit, isSetupLocked() || reconcile, label);
+  return outcome;
+}
+
+function finishYoutubeModalMutation(context) {
+  if (!state.ui.modal.open) return context.outcome;
+  if (context.outcome?.status === 'success') return finishYoutubeModalMutationSuccess(context.targetId, context.outcome);
+  return finishYoutubeModalMutationFailure(context);
+}
+
+async function submitYoutubeModalMutation({ form, action, run, fallbackMessage }) {
+  const targetId = form.dataset.targetId;
+  saveYoutubeModalDraft(form);
+  clearChannelModalStatus(targetId);
+  const submit = form.querySelector('button[type="submit"]');
+  setYoutubeModalSubmit(submit, true, 'Saving…');
+  return finishYoutubeModalMutation({ targetId, action, outcome: await run(), submit, fallbackMessage });
 }
 
 async function submitModalYoutubeSelect(form) {
   const targetId = form.dataset.targetId;
   const broadcastId = String(new FormData(form).get('broadcastId') || '').trim();
-  if (!broadcastId) return;
-  await handleSelectBroadcast(targetId, broadcastId);
-  if (state.ui.modal.open) closeModal(true);
+  if (!broadcastId) {
+    setChannelModalStatus(targetId, 'danger', 'Choose a broadcast before continuing.');
+    return;
+  }
+  return submitYoutubeModalMutation({ form, action: 'select', run: () => handleSelectBroadcast(targetId, broadcastId),
+    fallbackMessage: 'Broadcast selection could not be confirmed.' });
 }
 
 async function submitModalYoutubeUpdate(form) {
   const targetId = form.dataset.targetId;
   state.selectedYoutubeTargetId = targetId;
-  await handleUpdateBroadcast(form);
-  if (state.ui.modal.open) closeModal(true);
+  return submitYoutubeModalMutation({ form, action: 'update', run: () => handleUpdateBroadcast(form),
+    fallbackMessage: 'Broadcast details could not be confirmed.' });
 }
 
 async function submitModalFacebookMetadata(form) {
@@ -4736,28 +5011,111 @@ const CLICK_HANDLERS = {
     if (state.billing.returnFlow?.checking) return;
     clearBillingReturnFlow(); clearStatus('billing'); renderSubscriptionPanel();
   },
-  'auth-2fa-enable': () => handleEnableTwoFactor(),
-  'auth-2fa-disable': () => handleDisableTwoFactor(),
   'auth-session-switch': async (b) => {
-    await apiCall('POST', '/api/auth/multi-session/set-active', { sessionId: b.dataset.sessionId });
-    await init();
+    const sessionToken = authSessionTokenForButton(b);
+    if (!sessionToken) return;
+    try {
+      await apiCall('POST', '/api/auth/multi-session/set-active', { sessionToken });
+      await init();
+    } catch (error) {
+      state.authSecurityNotice = { type: 'danger', message: apiErrorMessage(error) };
+      await renderAuthSecurityPanel();
+    }
   },
   'auth-session-revoke': async (b) => {
-    await apiCall('POST', '/api/auth/multi-session/revoke', { sessionId: b.dataset.sessionId });
-    await renderAuthSecurityPanel();
+    const sessionToken = authSessionTokenForButton(b);
+    if (!sessionToken) return;
+    const confirmed = await openConfirmModal({
+      title: 'Revoke this session?',
+      copy: 'This signs out the selected session. If you are using it, you will need to sign in again. Account data is not deleted.',
+      confirmLabel: 'Revoke session',
+      cancelLabel: 'Cancel',
+      confirmTone: 'danger'
+    });
+    if (!confirmed) return;
+    try {
+      await apiCall('POST', '/api/auth/multi-session/revoke', { sessionToken });
+      await init();
+    } catch (error) {
+      state.authSecurityNotice = { type: 'danger', message: apiErrorMessage(error) };
+      await renderAuthSecurityPanel();
+    }
   }
 };
 
 async function handleModalYtMode(button) {
   const t = state.providerTargets.find((item) => item.id === button.dataset.targetId);
-  if (t) openPortalFormModal(t.name, 'YouTube channel', renderYoutubeChannelModalBody(t, button.dataset.mode));
+  if (!t) return;
+  const activeForm = modalContent()?.querySelector('form[data-target-id]');
+  if (activeForm) saveYoutubeModalDraft(activeForm);
+  updatePortalFormModal(t.name, 'YouTube channel', renderYoutubeChannelModalBody(t, button.dataset.mode), 'select, input');
+}
+
+function pendingYoutubeCreateResolution(pending, broadcasts) {
+  if (pending.broadcastId && broadcasts.some((broadcast) => broadcast.id === pending.broadcastId)) return 'confirmed';
+  if (!pending.broadcastId && broadcasts.length) return 'review';
+  return 'unconfirmed';
+}
+
+function showPendingYoutubeCreateRefresh(targetId, target, pending, broadcasts) {
+  const resolution = pendingYoutubeCreateResolution(pending, broadcasts);
+  if (resolution === 'unconfirmed') {
+    setChannelModalStatus(targetId, 'warning', 'The list refreshed, but the earlier create result is still unconfirmed. Do not retry create yet.');
+    return;
+  }
+  if (resolution === 'confirmed') delete state.youtubeCreateNeedsRefresh[targetId];
+  if (state.youtubeModalDrafts[targetId]?.mode === 'create') delete state.youtubeModalDrafts[targetId];
+  updatePortalFormModal(target.name, 'YouTube channel', renderYoutubeChannelModalBody(target, 'select'), 'select, input');
+  const message = resolution === 'confirmed'
+    ? 'The created broadcast is now in the refreshed list. Select it to finish setup.'
+    : 'Review the refreshed list and select the intended broadcast before retrying create.';
+  setChannelModalStatus(targetId, 'warning', message);
+}
+
+function updateYoutubeModalBroadcastOptions(targetId, broadcasts) {
+  const modal = modalContent();
+  const select = modal?.querySelector('#modal-youtube-select-form select[name="broadcastId"]');
+  if (select) {
+    const previous = select.value;
+    const selected = broadcasts.some((broadcast) => broadcast.id === previous)
+      ? previous : state.youtubeBroadcastSelections[targetId] || '';
+    select.innerHTML = `<option value="">Choose a broadcast…</option>${channelModalBroadcastOptions(broadcasts, selected)}`;
+    select.value = selected;
+    const submit = modal.querySelector('#modal-youtube-select-form button[type="submit"]');
+    if (submit) { submit.disabled = isSetupLocked() || !broadcasts.length; submit.textContent = 'Use selected broadcast'; }
+  }
+  const updateSubmit = modal?.querySelector('#modal-youtube-update-form button[type="submit"]');
+  if (updateSubmit) { updateSubmit.disabled = isSetupLocked(); updateSubmit.textContent = 'Save details'; }
+}
+
+function updateYoutubeCreateSubmit(targetId) {
+  if (state.youtubeCreateNeedsRefresh[targetId] || state.youtubeListRefreshRequired[targetId]) return;
+  const submit = modalContent()?.querySelector('#modal-youtube-create-form button[type="submit"]');
+  const busy = isBusy('youtube-create');
+  setYoutubeModalSubmit(submit, isSetupLocked() || busy, busy ? 'Creating…' : 'Create & select');
 }
 
 async function handleModalRefreshBroadcasts(button) {
   const targetId = button.dataset.targetId;
-  await ensureYoutubeBroadcasts(targetId, { force: true });
   const t = state.providerTargets.find((item) => item.id === targetId);
-  if (t && state.ui.modal.open) openPortalFormModal(t.name, 'YouTube channel', renderYoutubeChannelModalBody(t, 'select'));
+  if (!t) return;
+  const activeForm = modalContent()?.querySelector('form[data-target-id]');
+  if (activeForm) saveYoutubeModalDraft(activeForm);
+  const pending = state.youtubeCreateNeedsRefresh[targetId];
+  const createMode = Boolean(modalContent()?.querySelector('#modal-youtube-create-form'));
+  const result = await ensureYoutubeBroadcasts(targetId, { force: true, silent: true, withOutcome: true });
+  if (!state.ui.modal.open) return;
+  if (!result.ok) {
+    setChannelModalStatus(targetId, 'warning', 'Broadcast list could not refresh. Your entries are unchanged; try Refresh again.');
+    return;
+  }
+  if (pending) {
+    showPendingYoutubeCreateRefresh(targetId, t, pending, result.broadcasts);
+    return;
+  }
+  if (createMode) updateYoutubeCreateSubmit(targetId);
+  else updateYoutubeModalBroadcastOptions(targetId, result.broadcasts);
+  setChannelModalStatus(targetId, 'success', 'Broadcast list refreshed.');
 }
 
 async function handleSelectYoutubeTargetButton(button) {
@@ -4962,6 +5320,7 @@ function handleHashChange() {
 
 function handleDraftInput(event) {
   if (event.target.matches('[data-draft-section]')) updateDraftFromInput(event.target);
+  saveYoutubeModalDraft(event.target);
 }
 
 function handleEncoderDeviceChange(target) {
@@ -5003,6 +5362,7 @@ function toggleTargetChange(target) {
 }
 
 const CHANGE_HANDLERS = [
+  [(target) => target.id === 'invite-role' || target.id === 'member-role', updateMemberRoleHint],
   [(target) => target.id === 'encoder-device-select', handleEncoderDeviceChange],
   [(target) => target.matches('[data-action="thumbnail-input"]'), handleThumbnailInputChange],
   [(target) => target.matches('[data-action="toggle-provider-target"]'), toggleTargetChange],
@@ -5013,6 +5373,7 @@ const CHANGE_HANDLERS = [
 
 function handleDocumentChange(event) {
   const target = event.target;
+  saveYoutubeModalDraft(target);
   const match = CHANGE_HANDLERS.find(([applies]) => applies(target));
   if (match) match[1](target);
 }

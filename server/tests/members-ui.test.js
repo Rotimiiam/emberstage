@@ -24,6 +24,16 @@ test('member management calls the organization-backed routes', () => {
   assert.match(js, /\/api\/auth\/invitations\/\$\{encodeURIComponent\(invitationId\)\}\/accept/);
 });
 
+test('member dialogs use shared form controls and role-specific help', () => {
+  assert.match(js, /class="form-control" id="invite-email"/);
+  assert.match(js, /class="form-control" id="invite-role"/);
+  assert.match(js, /class="form-control" id="member-role"/);
+  assert.match(js, /id="invite-role-hint"/);
+  assert.match(js, /id="member-role-hint">\$\{escapeHtml\(MEMBER_ROLE_HINTS\[memberRole\(row\.role\)\]\)\}/);
+  assert.match(js, /function updateMemberRoleHint\(select\)/);
+  assert.doesNotMatch(js, /class="input" id="(?:invite-email|invite-role|member-role)"/);
+});
+
 test('the roster never invents a status or an extra role', () => {
   for (const role of ['Owner', 'Operator', 'Finance']) assert.ok(js.includes(`'${role}'`) || js.includes(`${role}:`), role);
   assert.doesNotMatch(js, /role-chip[^`]*\bAdmin\b/);

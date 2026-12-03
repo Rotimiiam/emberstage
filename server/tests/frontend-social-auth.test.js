@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const html = fs.readFileSync(new URL('../public/app.html', import.meta.url), 'utf8');
 const css = fs.readFileSync(new URL('../public/app.css', import.meta.url), 'utf8');
-const providers = ['google', 'facebook', 'twitch'];
+const providers = ['google', 'facebook'];
 const readyConfig = Object.fromEntries(providers.map(provider => [provider, {
   enabled: true, startUrl: `/api/auth/${provider}/start`, signupUrl: `/api/auth/${provider}/start?intent=signup`
 }]));
@@ -59,8 +59,10 @@ function boot({ config = readyConfig, status = 200, search = '', configFailure =
 }
 
 test('social controls use approved export SVGs/treatments and preserve the surrounding portal', () => {
-  assert.match(html, /be6fb2ca8a2944589f1edca3ab692a52/);
+  assert.match(html, /48d552a9304344808095e4e7bc3e0eb8/);
+  assert.match(html, /43439a0e0b614b6dbd9e0d5a4045d01b/);
   assert.deepEqual([...html.matchAll(/data-account-provider="([^"]+)"/g)].map(match => match[1]), providers);
+  assert.doesNotMatch(html, /id="twitch-auth-button"/);
   for (const provider of providers) {
     const button = html.match(new RegExp(`<button[^>]+id="${provider}-auth-button"[\\s\\S]*?<\\/button>`))[0];
     assert.match(button, /type="button"/); assert.match(button, / disabled /);
@@ -69,10 +71,9 @@ test('social controls use approved export SVGs/treatments and preserve the surro
   }
   for (const color of ['#4285F4', '#34A853', '#FBBC05', '#EA4335']) assert.ok(html.includes(`fill="${color}"`));
   assert.ok(html.includes('M24 12.073c0-6.627-5.373-12-12-12'));
-  assert.ok(html.includes('M2.149 0l-1.612 4.196v16.786'));
   assert.match(css, /\.auth-card \.auth-social-button \{[\s\S]*?height: 44px;[\s\S]*?border-radius: 12px;/);
-  for (const color of ['#FFFFFF', '#747775', '#1F1F1F', '#131314', '#8E918F', '#E3E3E3', '#1877F2', '#9146FF']) assert.ok(css.includes(color));
-  assert.match(css, /\.auth-social-button:focus-visible \{ outline: 2px solid var\(--primary\); outline-offset: 2px;/);
+  for (const color of ['#FFFFFF', '#747775', '#1F1F1F', '#131314', '#8E918F', '#E3E3E3', '#0866ff', '#0759df']) assert.ok(css.includes(color));
+  assert.match(css, /\.auth-card \.auth-social-button:focus-visible \{ outline: 2px solid var\(--focus-ring\); outline-offset: 2px;/);
   assert.match(css, /\.auth-social-button:disabled \{ opacity: 0\.5/);
   assert.match(css, /\.auth-social-spinner \{[\s\S]*?position: absolute/);
   assert.match(css, /\.auth-card \{[\s\S]*?min-height: 0;[\s\S]*?height: auto;/);
@@ -86,7 +87,7 @@ test('social controls use approved export SVGs/treatments and preserve the surro
   assert.doesNotMatch(html, /cdn\.tailwindcss\.com|CONTROL SPECIFICATION|DESKTOP &bull;/);
 });
 
-test('three providers are available in both modes with distinct same-tab signin/signup intent', async () => {
+test('Google and Facebook are available in both modes with distinct same-tab signin/signup intent', async () => {
   for (const provider of providers) for (const signup of [false, true]) {
     const dom = boot(); await dom.configure();
     if (signup) dom.element('auth-toggle-link').listeners.click({ preventDefault() {} });
@@ -134,7 +135,6 @@ test('all confirmation states hide social controls, including sign-in-to-confirm
     assert.equal(dom.element('auth-methods').hidden, true);
     assert.equal(dom.element('auth-divider').hidden, true);
     const previous = dom.location.href;
-    dom.element('twitch-auth-button').listeners.click();
     assert.equal(dom.location.href, previous);
   }
 });
@@ -230,7 +230,7 @@ test('provider-only confirmation success uses the existing switch to ordinary so
   assert.equal(dom.context.confirmationRequests.length, 1, 'The consumed token is never replayed');
   const before = dom.location.href;
   assert.equal(before, 'https://portal.example/app', 'Returning to signin does not authenticate automatically');
-  dom.element('twitch-auth-button').listeners.click();
-  assert.equal(dom.location.href, '/api/auth/twitch/start');
+  assert.equal(html.includes('data-account-provider="twitch"'), false);
+  assert.equal(dom.location.href, before, 'sign-in controls contain no direct Twitch account route');
   assert.equal(dom.context.confirmationRequests.length, 1, 'Provider signin does not replay confirmation or submit a password');
 });

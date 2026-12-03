@@ -10,6 +10,7 @@
   <!-- Theme control approved in Stitch 7c8bdd89a6114f03858fe5d829f5a309. -->
   <!-- Account controls approved in Stitch be6fb2ca8a2944589f1edca3ab692a52, project 8643902531629831640. -->
   <!-- Channel flow direction approved in Stitch 04276a4a5c8842188bcc3301c3cecb08, project 8643902531629831640. -->
+  <!-- Launch remediation approved in Stitch 48d552a9304344808095e4e7bc3e0eb8 + 43439a0e0b614b6dbd9e0d5a4045d01b, project 8643902531629831640. -->
   <script id="portal-theme-init">
 (() => {
   let choice;
@@ -406,13 +407,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
                 </button>
                 <p id="facebook-auth-reason" class="auth-social-reason">Checking Facebook sign-in availability…</p>
               </div>
-              <div class="auth-social-option">
-                <button type="button" id="twitch-auth-button" class="auth-social-button auth-social-twitch" data-account-provider="twitch" disabled aria-describedby="twitch-auth-reason">
-                  <svg class="auth-social-icon" viewBox="0 0 24 24" fill="white" aria-hidden="true" focusable="false"><path d="M2.149 0l-1.612 4.196v16.786h5.376v3.018h3.226l3.226-3.018h4.298l6.887-6.887v-14.095h-21.401zm19.251 13.025l-3.763 3.763h-4.835l-2.687 2.687v-2.687h-4.298v-14.653h15.583v10.89zm-8.599-7.39h-2.149v6.444h2.149v-6.444zm5.374 0h-2.149v6.444h2.149v-6.444z"/></svg>
-                  <span>Continue with Twitch</span><span class="auth-social-spinner" data-account-spinner="twitch" hidden aria-hidden="true"></span>
-                </button>
-                <p id="twitch-auth-reason" class="auth-social-reason">Checking Twitch sign-in availability…</p>
-              </div>
               <div id="auth-divider" class="auth-divider" hidden><span>or continue with email</span></div>
               <button type="button" id="magic-link-auth-button" class="btn btn-secondary btn-block" hidden>Email me a sign-in link</button>
             </div>
@@ -469,7 +463,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
             <div id="auth-two-factor-panel" class="auth-confirm" hidden>
               <p class="field-label">Two-factor verification</p>
               <p class="auth-subcopy">Enter a code from your authenticator app, or use a backup code.</p>
-              <input id="auth-two-factor-code" class="form-control auth-code-input" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*" aria-label="Six-digit authenticator code">
+              <input id="auth-two-factor-code" class="form-control auth-code-input" type="text" inputmode="text" autocomplete="one-time-code" maxlength="32" aria-label="Authenticator or backup code">
               <p id="auth-two-factor-status" class="auth-confirm-status" role="status" hidden></p>
               <div class="panel-actions panel-actions-wrap">
                 <button type="button" id="auth-two-factor-verify" class="btn btn-block">Verify and sign in</button>
@@ -624,7 +618,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           </section>
 
           <nav class="mobile-nav" aria-label="Portal sections">
-            <button class="mobile-nav-link" type="button" data-action="open-view" data-view="overview" data-portal-view="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 4.5v2.2M12 17.3v2.2M4.5 12h2.2M17.3 12h2.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span>Livestreaming</span></button>
+            <button class="mobile-nav-link" type="button" data-action="open-view" data-view="overview" data-portal-view="overview" aria-label="Livestreaming"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 4.5v2.2M12 17.3v2.2M4.5 12h2.2M17.3 12h2.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span class="mobile-nav-label-full">Livestreaming</span><span class="mobile-nav-label-compact" aria-hidden="true">Live</span></button>
             <button class="mobile-nav-link" type="button" data-action="open-view" data-view="broadcasts" data-portal-view="broadcasts"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="4" cy="5" r="2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="20" cy="5" r="2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="4" cy="19" r="2" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="20" cy="19" r="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m6 7 4 3m4 0 4-3m-12 10 4-3m4 0 4 3" fill="none" stroke="currentColor" stroke-width="1.7"/></svg><span>Channels</span></button>
             <button class="mobile-nav-link" type="button" data-action="open-view" data-view="devices" data-portal-view="devices"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8 7h8M8 12h8M8 17h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg><span>Devices</span></button>
             <button class="mobile-nav-link" type="button" data-action="open-view" data-view="workspace" data-portal-view="workspace"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v14H4zM9 7V3h6v4M4 12h16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg><span>Workspace</span></button>

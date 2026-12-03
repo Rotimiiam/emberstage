@@ -259,7 +259,9 @@ test('frontend: compact auth modes preserve workspace fields and disable unavail
   assert.equal(document.getElementById('workspace-group').style.display, 'none');
   assert.equal(document.getElementById('auth-methods').hidden, false);
   assert.equal(document.getElementById('auth-divider').hidden, false);
-  for (const provider of ['google', 'facebook', 'twitch']) {
+  const authHtml = fs.readFileSync(appJsPath.replace('app.js', 'app.html'), 'utf8');
+  assert.doesNotMatch(authHtml, /id="twitch-auth-button"/);
+  for (const provider of ['google', 'facebook']) {
     assert.equal(document.getElementById(`${provider}-auth-button`).disabled, true);
     assert.match(document.getElementById(`${provider}-auth-reason`).textContent, /unavailable/);
   }
@@ -287,7 +289,7 @@ test('frontend: magic link, OTP and two-factor panels use semantic single-code i
   const context = vm.createContext({ document, window, localStorage, sessionStorage: localStorage, location: window.location, AbortController, clearTimeout: () => {}, console, URL, URLSearchParams });
   const html = fs.readFileSync(appJsPath.replace('app.js', 'app.html'), 'utf8');
   assert.match(html, /id="auth-otp-code"[^>]*inputmode="numeric"[^>]*autocomplete="one-time-code"[^>]*maxlength="6"/);
-  assert.match(html, /id="auth-two-factor-code"[^>]*inputmode="numeric"/);
+  assert.match(html, /id="auth-two-factor-code"[^>]*inputmode="text"[^>]*maxlength="32"/);
   assert.match(html, /id="auth-turnstile-slot"[^>]*hidden/);
   assert.match(html, /id="magic-link-auth-button"[^>]*hidden/);
 
@@ -302,7 +304,7 @@ test('frontend: magic link, OTP and two-factor panels use semantic single-code i
   assert.equal(document.getElementById('auth-form').hidden, true);
   assert.equal(document.getElementById('auth-methods').hidden, true);
 
-  vm.runInContext("authFlow = { mode: 'two-factor', email: 'owner@example.invalid', methods: ['totp'] }; renderAuthView()", context);
+  vm.runInContext("authFeatureConfig = { twoFactor: false }; authFlow = { mode: 'two-factor', email: 'owner@example.invalid', methods: ['totp'] }; renderAuthView()", context);
   assert.equal(vm.runInContext('authCardMode()', context), 'two-factor');
   assert.equal(document.getElementById('auth-two-factor-panel').hidden, false);
   assert.equal(document.getElementById('auth-otp-panel').hidden, true);
@@ -545,6 +547,114 @@ function youtubeCardContext(destination = {}) {
   return { context, state, target, render, dom };
 }
 
+function youtubeModalContext(destination = {}) {
+  const { context, state, target } = youtubeCardContext({ connected: true, status: 'setup-required', ...destination });
+  const statusNode = { className: '', textContent: '', hidden: true, attrs: {}, setAttribute(key, value) { this.attrs[key] = value; } };
+  let modalForm;
+  let submit;
+  const content = { innerHTML: '', querySelector(selector) {
+    if (selector === '#channel-modal-status') return statusNode;
+    if (selector === 'form[data-target-id]' || selector === '#modal-youtube-create-form') return modalForm;
+    if (selector === '#modal-youtube-create-form button[type="submit"]') return submit;
+    return null;
+  } };
+  context.document.getElementById = (id) => id === 'portal-modal-content' ? content : null;
+  context.renderYouTubeStudio = () => {};
+  context.setBusy = () => {};
+  context.FormData = class {
+    constructor(form) { this.values = form.data || {}; }
+    get(key) { return this.values[key] ?? null; }
+  };
+  state.activeWorkspaceId = 'ws_modal_test';
+  state.selectedYoutubeTargetId = target.id;
+  state.ui.modal.open = true;
+  submit = { disabled: false, textContent: 'Create & select' };
+  modalForm = { id: 'modal-youtube-create-form', dataset: { targetId: target.id }, data: {
+    title: 'Sunday service', description: 'Test details', privacyStatus: 'private', latencyPreference: 'normal', scheduledStartTime: ''
+  }, elements: [], querySelector: () => submit };
+  const form = modalForm;
+  context.form = form;
+  return { context, state, target, content, statusNode, submit, form };
+}
+
+test('YouTube modal definite create failure keeps its dialog and entries for retry', async () => {
+  const { context, state, statusNode, submit, form } = youtubeModalContext();
+  let requests = 0;
+  context.apiCall = async () => { requests++; throw Object.assign(new Error('AUTH_REQUEST_FAILED'), { status: 400 }); };
+  const outcome = await vm.runInContext('submitModalYoutubeCreate(form)', context);
+
+  assert.equal(outcome.status, 'rejected');
+  assert.equal(state.ui.modal.open, true);
+  assert.equal(form.data.title, 'Sunday service');
+  assert.equal(requests, 1);
+  assert.match(statusNode.textContent, /did not create the broadcast/i);
+  assert.equal(submit.disabled, false);
+});
+
+test('YouTube create refresh failure blocks duplicate creation until reconciliation', async () => {
+  const { context, state, statusNode, submit, form } = youtubeModalContext();
+  let creates = 0;
+  context.apiCall = async (method, path) => {
+    if (method === 'POST' && path.endsWith('/broadcasts')) { creates++; return { broadcast: { id: 'broadcast-new' } }; }
+    throw new Error('unexpected request');
+  };
+  context.refreshWorkspaceAfterMutation = async () => false;
+  context.ensureYoutubeBroadcasts = async () => ({ ok: false, broadcasts: [] });
+
+  const first = await vm.runInContext('submitModalYoutubeCreate(form)', context);
+  assert.equal(first.status, 'refresh_failed');
+  assert.equal(state.ui.modal.open, true);
+  assert.equal(state.youtubeCreateNeedsRefresh['yt-1'].broadcastId, 'broadcast-new');
+  assert.match(statusNode.textContent, /avoid creating a duplicate/i);
+  assert.equal(submit.disabled, true);
+
+  const retry = await vm.runInContext('submitModalYoutubeCreate(form)', context);
+  assert.equal(retry.status, 'unknown');
+  assert.equal(creates, 1, 'no second create request is sent before reconciliation');
+});
+
+test('YouTube modal refresh enables creation again after an earlier list-load failure', async () => {
+  const { context, state, statusNode, submit } = youtubeModalContext();
+  state.youtubeListRefreshRequired['yt-1'] = true;
+  submit.disabled = true;
+  submit.textContent = 'Refresh before retrying';
+  context.ensureYoutubeBroadcasts = async () => {
+    delete state.youtubeListRefreshRequired['yt-1'];
+    return { ok: true, broadcasts: [] };
+  };
+  context.button = { dataset: { targetId: 'yt-1' } };
+  await vm.runInContext('handleModalRefreshBroadcasts(button)', context);
+  assert.equal(submit.disabled, false);
+  assert.equal(submit.textContent, 'Create & select');
+  assert.match(statusNode.textContent, /list refreshed/i);
+});
+
+test('YouTube modal selection and update failures leave the modal open', async () => {
+  const { context, state, statusNode, form } = youtubeModalContext();
+  let closeCount = 0;
+  context.closeModal = () => { closeCount++; state.ui.modal.open = false; };
+  context.apiCall = async () => { throw Object.assign(new Error('AUTH_REQUEST_FAILED'), { status: 409 }); };
+
+  const selectForm = { id: 'modal-youtube-select-form', dataset: { targetId: 'yt-1' }, data: { broadcastId: 'broadcast-1' },
+    elements: [], querySelector: () => ({ disabled: false, textContent: '' }) };
+  const selection = await vm.runInContext('submitModalYoutubeSelect(selectForm)', Object.assign(context, { selectForm }));
+  assert.equal(selection.status, 'rejected');
+  assert.equal(state.ui.modal.open, true);
+  assert.equal(closeCount, 0);
+  assert.match(statusNode.textContent, /selection was not saved/i);
+
+  state.youtubeBroadcasts['yt-1'] = [{ id: 'broadcast-1', title: 'Service', privacyStatus: 'private', latencyPreference: 'normal' }];
+  state.youtubeBroadcastSelections['yt-1'] = 'broadcast-1';
+  const updateForm = { id: 'modal-youtube-update-form', dataset: { targetId: 'yt-1' }, data: { title: 'Edited service', description: '', privacyStatus: 'private', latencyPreference: 'normal' },
+    elements: [], querySelector: () => ({ disabled: false, textContent: '' }) };
+  const update = await vm.runInContext('submitModalYoutubeUpdate(updateForm)', Object.assign(context, { updateForm }));
+  assert.equal(update.status, 'rejected');
+  assert.equal(state.ui.modal.open, true);
+  assert.equal(closeCount, 0);
+  assert.match(statusNode.textContent, /did not save the details/i);
+  assert.equal(updateForm.data.title, 'Edited service');
+});
+
 test('YouTube channel modal create and update latency options render from the shared list', () => {
   const { context } = youtubeCardContext();
   const createOptions = vm.runInContext('channelModalLatencyOptions()', context);
@@ -555,6 +665,49 @@ test('YouTube channel modal create and update latency options render from the sh
   assert.match(createOptions, /value="ultraLow"/);
   assert.match(updateOptions.privacy, /value="public" selected/);
   assert.match(updateOptions.latency, /value="low" selected/);
+});
+
+test('account sessions use nested Better Auth data without serializing session tokens into HTML', async () => {
+  const { context } = youtubeCardContext();
+  const host = { innerHTML: '' };
+  const sessionToken = 'synthetic-session-token-never-in-markup';
+  const sessions = [{
+    session: { id: 'session-id', token: sessionToken, userAgent: 'Synthetic browser', createdAt: '2026-12-03T10:00:00.000Z', expiresAt: '2026-12-04T10:00:00.000Z' },
+    user: { id: 'u_fixture', email: 'owner@example.invalid' }
+  }];
+  const requests = [];
+  context.document.getElementById = (id) => id === 'auth-security-panel' ? host : null;
+  context.apiCall = async (method, path, body) => {
+    requests.push({ method, path, body });
+    return path.endsWith('/list') ? sessions : { success: true };
+  };
+  await vm.runInContext('renderAuthSecurityPanel()', context);
+  assert.match(host.innerHTML, /owner@example\.invalid/);
+  assert.match(host.innerHTML, /Session created:/);
+  assert.match(host.innerHTML, /Browser information: Synthetic browser/);
+  assert.doesNotMatch(host.innerHTML, /synthetic-session-token-never-in-markup/);
+  assert.doesNotMatch(host.innerHTML, /Set up two-factor|Turn off two-factor/);
+
+  let confirmation;
+  context.openConfirmModal = async (options) => { confirmation = options; return true; };
+  context.init = async () => {};
+  await vm.runInContext('handleAuthSessionRevoke({ dataset: { sessionIndex: "0" } })', context);
+  assert.match(confirmation.title, /Revoke this session/);
+  const revoke = requests.find((request) => request.path.endsWith('/revoke'));
+  assert.equal(revoke.body.sessionToken, sessionToken);
+  assert.equal(revoke.body.sessionId, undefined);
+});
+
+test('existing two-factor backup challenge sends its code using Better Auth’s code field', async () => {
+  const { context, dom } = youtubeCardContext();
+  const input = dom.document.getElementById('auth-two-factor-code');
+  input.value = 'Abcde-12345';
+  let request;
+  context.apiCall = async (...args) => { request = args; return { success: true }; };
+  context.afterAuthSuccess = async () => {};
+  await vm.runInContext('handleTwoFactorVerify(true)', context);
+  assert.equal(request[1], '/api/auth/two-factor/verify-backup-code');
+  assert.deepEqual(JSON.parse(JSON.stringify(request[2])), { code: 'Abcde-12345' });
 });
 
 test('All provider targets share the compact card without unsupported planner actions', () => {
@@ -790,4 +943,35 @@ test('Channel modals and bulk actions: YouTube, Facebook, Custom RTMP, Update ti
   vm.runInContext('clearLocalAccount()', context);
   assert.equal(state.ui.modal.open, false);
   assert.equal(modalContentNode.innerHTML, '');
+});
+
+test('member dialogs use shared form controls and update permission hints with the selected role', () => {
+  const { context, state } = youtubeCardContext();
+  state.activeWorkspaceRole = 'owner';
+  state.workspaceMembers = [{ member_id: 'mem-1', email: 'member@example.invalid', role: 'operator' }];
+  const modalNode = { style: {}, setAttribute() {}, querySelector() { return null; } };
+  const modalContentNode = { innerHTML: '', querySelector() { return null; } };
+  const inviteHint = { textContent: '' };
+  const roleHint = { textContent: '' };
+  const defaultGet = context.document.getElementById;
+  context.document.getElementById = (id) => {
+    if (id === 'portal-modal') return modalNode;
+    if (id === 'portal-modal-content') return modalContentNode;
+    if (id === 'invite-role-hint') return inviteHint;
+    if (id === 'member-role-hint') return roleHint;
+    return defaultGet(id);
+  };
+
+  vm.runInContext('openInviteMemberModal()', context);
+  assert.match(modalContentNode.innerHTML, /class="form-control" id="invite-email"/);
+  assert.match(modalContentNode.innerHTML, /class="form-control" id="invite-role"/);
+  assert.match(modalContentNode.innerHTML, /Manages devices and streams\. Members and billing stay read-only\./);
+  vm.runInContext('handleDocumentChange({ target: { id: "invite-role", value: "finance", closest() { return null; }, matches() { return false; } } })', context);
+  assert.equal(inviteHint.textContent, 'Manages billing. Members and devices stay read-only.');
+
+  vm.runInContext('openMemberRoleModal({ dataset: { memberId: "mem-1" } })', context);
+  assert.match(modalContentNode.innerHTML, /class="form-control" id="member-role"/);
+  assert.doesNotMatch(modalContentNode.innerHTML, /<option value="owner"/);
+  vm.runInContext('handleDocumentChange({ target: { id: "member-role", value: "finance", closest() { return null; }, matches() { return false; } } })', context);
+  assert.equal(roleHint.textContent, 'Manages billing. Members and devices stay read-only.');
 });

@@ -178,10 +178,28 @@ test('Stitch Devices: the actual device list precedes pairing and encoder detail
   assert.ok(render);
   assert.ok(render.indexOf('device-list-card') < render.indexOf('pairing-card'));
   assert.match(render, /id="pairing-code-form"/);
+  assert.match(render, /<label class="pairing-name-field" for="pairing-device-name">[\s\S]*?Device name[\s\S]*?<input id="pairing-device-name"/);
   assert.match(render, /data-action="revoke-device"/);
+  assert.match(css, /\.pairing-name-field/);
   const details = html.match(/<details\b[^>]*class="portal-details encoder-details"[^>]*>/)?.[0];
   assert.ok(details);
   assert.doesNotMatch(details, /\bopen\b/);
+});
+
+test('launch navigation hover/focus and controls use accessible theme-aware tokens', () => {
+  assert.match(css, /--focus-ring:\s*#a63500/);
+  assert.match(css, /--focus-ring:\s*#ff5500/);
+  assert.match(css, /--nav-hover-bg:\s*transparent/);
+  assert.match(css, /\.nav-link:hover:not\(\.nav-link-active\)[\s\S]*?background:\s*var\(--nav-hover-bg\)/);
+  assert.match(css, /\.nav-link:focus-visible,[\s\S]*?outline:\s*2px solid var\(--focus-ring\)/);
+  assert.match(css, /\.portal-app \.studio-upgrade \{ min-height: 36px; height: 36px;/);
+  assert.match(css, /\.auth-card \.auth-social-facebook \{ background: #0866ff; color: #FFFFFF; \}/);
+  assert.doesNotMatch(css, /\.auth-card \.auth-social-twitch\s*\{/);
+});
+
+test('compact 320px navigation retains its accessible name and member invite stays one-line', () => {
+  assert.match(html, /class="mobile-nav-link"[^>]*data-view="overview"[^>]*aria-label="Livestreaming"[\s\S]*?mobile-nav-label-full">Livestreaming[\s\S]*?mobile-nav-label-compact" aria-hidden="true">Live/);
+  assert.match(css, /@media \(max-width: 340px\)\s*\{[\s\S]*?\.mobile-nav-label-full \{ display: none; \}[\s\S]*?\.mobile-nav-label-compact \{ display: inline; \}[\s\S]*?section-head-tight > \[data-action="invite-member"\][\s\S]*?white-space: nowrap;/);
 });
 
 const lightFragment = js.match(/const fs = `([^]*?)`;/)?.[1];
