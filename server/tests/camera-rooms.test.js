@@ -34,7 +34,7 @@ function fixture(options) {
 function approved() { const f = fixture(); f.claim = f.store.claim(f.room, fingerprint); f.store.approve(f.room, f.claim); return f; }
 function rejects(fn, marker) { assert.throws(fn, error => error.message === marker); }
 async function request(url, { method = 'GET', body, headers = {}, native = false, peer = '192.0.2.1', handler = handleRequest, beforeBodyRead } = {}) {
-  const chunks = body === undefined ? [] : [typeof body === 'string' ? body : JSON.stringify(body)];
+  const chunks = body === undefined ? [] : [typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body)];
   const req = Readable.from(beforeBodyRead ? (async function* () { beforeBodyRead(); yield* chunks; })() : chunks);
   req.url = url; req.method = method;
   req.headers = { host: 'camera.example', origin: 'https://camera.example', ...headers };
@@ -752,4 +752,264 @@ test('main handler preserves guest credential rejection, live-origin admission a
     const response = await request('/api/camera/guest-rooms', { method: 'POST', body: {}, headers: liveHeaders });
     assert.equal(response.status, 503); assert.deepEqual(response.data, { error: 'CAMERA_DISABLED' });
   } finally { process.env.CAMERA_ROOMS_ENABLED = 'true'; }
+});
+
+const lensCameras = [{ id: 'rear', label: 'Rear' }, { id: 'front', label: 'Front' }];
+const lensBody = (revision = 1, actual = 'rear', result = null, cameras = lensCameras) => ({ revision, cameras, actual, result });
+async function lensFixture() {
+  const f = await renewalFixture(true, 'answered');
+  await f.renew();
+  return { ...f, state: f.store.get(f.room.id),
+    getLens: (headers = f.op) => f.send(f.base + '/lens-state', { headers }),
+    report: (body = lensBody(), options = {}) => f.send(f.base + '/lens-state', { method: 'POST', headers: f.pub, body, ...options }),
+    select: (target = 'front', options = {}) => f.send(f.base + '/lens-selection', { method: 'POST', headers: f.op, body: { target }, ...options }) };
+}
+async function lensDenied(f, action, status) {
+  const before = snapshot(f.state), lens = f.state.lens, selection = f.state.selection;
+  const response = await action();
+  assert.equal(response.status, status);
+  assert.deepEqual(Object.keys(response.data), ['error']);
+  assert.match(response.data.error, /^CAMERA_[A-Z_]+$/);
+  assert.equal(response.headers['cache-control'], 'no-store');
+  assert.deepEqual(f.state, before);
+  assert.equal(f.state.lens, lens); assert.equal(f.state.selection, selection);
+}
+
+test('Lens exact additive wire shapes and no authority renewal or legacy response changes', async () => {
+  const f = await lensFixture(), before = snapshot(f.state);
+  const status = (await f.status()).data;
+  const initial = { reported: false, revision: 0, cameras: [], actual: null, selection: null };
+  for (const headers of [f.op, f.pub]) assert.deepEqual((await f.getLens(headers)).data, initial);
+  await lensDenied(f, () => f.select(), 409);
+  assert.deepEqual((await f.report()).data, { ok: true });
+  assert.deepEqual((await f.getLens()).data, { reported: true, revision: 1, cameras: lensCameras, actual: 'rear', selection: null });
+  const selected = await f.select(); assert.equal(selected.status, 202); assert.deepEqual(selected.data, { ok: true });
+  assert.deepEqual((await f.getLens()).data.selection, { sequence: 1, target: 'front', outcome: null });
+  assert.deepEqual((await f.status()).data, status);
+  for (const key of Object.keys(before).filter(key => !['lens', 'selection'].includes(key))) assert.deepEqual(f.state[key], before[key]);
+  assert.deepEqual((await f.send(f.base + '/answer', { headers: f.pub })).data, { sdp: sdp(otherFingerprint) });
+  assert.deepEqual((await f.send(f.base + '/candidates', { headers: f.op })).data, { candidates: before.candidates.publisher, next: before.candidates.publisher.length });
+  assert.ok(Buffer.byteLength((await f.getLens()).body) <= 8192);
+  // Caller mutation cannot alter the room's catalog or selection.
+  const copy = f.store.lensState(f.state); copy.cameras[0].label = 'Other'; copy.selection.target = 'rear';
+  assert.equal(f.state.lens.cameras[0].label, 'Rear'); assert.equal(f.state.selection.target, 'front');
+});
+
+test('Lens guest-only, active answered, claim and inverted role boundaries', async () => {
+  const f = await lensFixture();
+  await lensDenied(f, () => f.report(lensBody(), { headers: f.op }), 403);
+  await lensDenied(f, () => f.select('front', { headers: f.pub }), 401);
+  for (const headers of [{}, auth, { cookie: 'session=synthetic' },
+    { authorization: f.pub.authorization }, { ...f.pub, 'x-camera-claim': 'wrong' },
+    { ...f.pub, authorization: 'Bearer wrong' }]) {
+    await lensDenied(f, () => f.getLens(headers), 401);
+    await lensDenied(f, () => f.report(lensBody(), { headers }), 401);
+  }
+  for (const phase of ['waiting', 'pending', 'approved', 'offered', 'answered']) {
+    const g = await renewalFixture(true, phase);
+    for (const [method, suffix, headers, body] of [['GET', 'lens-state', g.op],
+      ['POST', 'lens-state', g.pub, lensBody()], ['POST', 'lens-selection', g.op, { target: 'front' }]]) {
+      const response = await g.send(g.base + '/' + suffix, { method, headers, body });
+      assert.equal(response.status, phase === 'waiting' && headers === g.pub ? 401 : 409);
+    }
+  }
+  const durable = await renewalFixture(false, 'answered'); await durable.renew();
+  for (const [method, suffix, headers, body] of [['GET', 'lens-state', durable.op],
+    ['POST', 'lens-state', durable.pub, lensBody()], ['POST', 'lens-selection', durable.op, { target: 'front' }]])
+    assert.equal((await durable.send(durable.base + '/' + suffix, { method, headers, body })).status, 403);
+});
+
+test('Lens retains Origin/TLS and default feature gate without mutation', async () => {
+  const f = await lensFixture();
+  for (const origin of [undefined, 'null', 'https://account.example', 'https://evil.example']) {
+    await lensDenied(f, () => f.report(lensBody(), { headers: { ...f.pub, origin } }), 403);
+    await lensDenied(f, () => f.select('front', { headers: { ...f.op, origin } }), 403);
+  }
+  await lensDenied(f, () => f.report(lensBody(), { native: true, headers: { ...f.pub, 'x-forwarded-proto': 'https' } }), 403);
+  await lensDenied(f, () => f.getLens({ ...f.op, host: 'other.example' }), 403);
+  assert.equal((await f.getLens({ ...f.op, origin: undefined, 'sec-fetch-site': 'same-origin' })).status, 200);
+  delete process.env.CAMERA_ROOMS_ENABLED;
+  try { await lensDenied(f, () => f.report(), 503); await lensDenied(f, () => f.getLens(), 503); }
+  finally { process.env.CAMERA_ROOMS_ENABLED = 'true'; }
+});
+
+test('Lens R0–R3 revisions are canonical, ordered and atomic', async () => {
+  const f = await lensFixture();
+  await lensDenied(f, () => f.report(lensBody(2)), 409); // R0
+  await lensDenied(f, () => f.report(lensBody(1, 'rear', { sequence: 1, outcome: 'applied' })), 409);
+  f.state.selection = { sequence: 1, target: 'rear', outcome: null };
+  await lensDenied(f, () => f.report(), 409);
+  f.state.selection = null;
+  assert.equal((await f.report()).status, 200);
+  const first = f.state.lens;
+  assert.equal((await f.report({ result: null, actual: 'rear', cameras: lensCameras.map(c => ({ label: c.label, id: c.id })), revision: 1 })).status, 200);
+  assert.equal(f.state.lens, first); // R1 canonical fixed-key content, no write
+  for (const body of [lensBody(1, 'front'), lensBody(1, 'rear', null, [...lensCameras].reverse()),
+    lensBody(1, 'rear', null, [{ id: 'rear', label: 'Changed' }]), lensBody(3)])
+    await lensDenied(f, () => f.report(body), 409);
+  assert.equal((await f.report(lensBody(2, 'front'))).status, 200); // R2
+  await lensDenied(f, () => f.report(lensBody()), 409); // R3 older
+  await lensDenied(f, () => f.report(lensBody(4, 'front')), 409); // R3 gap
+});
+
+test('Lens O0 pending local update/result-null cannot resolve or reroute a removed target', async () => {
+  const f = await lensFixture(); await f.report(); await f.select();
+  const pending = f.state.selection;
+  assert.equal((await f.report(lensBody(2, 'rear', null, [{ id: 'rear', label: 'Rear' }]))).status, 200);
+  assert.equal(f.state.selection, pending);
+  await lensDenied(f, () => f.report(lensBody(3, 'rear', { sequence: 1, outcome: 'applied' }, [{ id: 'rear', label: 'Rear' }])), 409);
+  assert.equal((await f.report(lensBody(2, 'rear', { sequence: 1, outcome: 'rejected' }, [{ id: 'rear', label: 'Rear' }]))).status, 200);
+  assert.deepEqual(f.state.selection, { sequence: 1, target: 'front', outcome: 'rejected' });
+});
+
+test('Lens O1 applied/rejected bind new target and PRE-MUTATION actual atomically', async () => {
+  for (const outcome of ['applied', 'rejected']) {
+    const f = await lensFixture(); await f.report(); await f.select();
+    const result = { sequence: 1, outcome };
+    await lensDenied(f, () => f.report(lensBody(2, outcome === 'applied' ? 'rear' : 'front', result)), 409);
+    assert.equal((await f.report(lensBody(outcome === 'applied' ? 2 : 1, outcome === 'applied' ? 'front' : 'rear', result))).status, 200);
+    assert.equal(f.state.selection.outcome, outcome);
+    assert.equal(f.state.lens.actual, outcome === 'applied' ? 'front' : 'rear');
+  }
+  const sameCamera = await lensFixture(); await sameCamera.report(); await sameCamera.select('rear');
+  assert.equal((await sameCamera.report(lensBody(1, 'rear', { sequence: 1, outcome: 'applied' }))).status, 200);
+});
+
+test('Lens O2 terminal identical duplicate is no-write; conflicts and R2 acknowledgement replay reject', async () => {
+  for (const outcome of ['applied', 'rejected']) {
+    const f = await lensFixture(); await f.report(); await f.select();
+    const revision = outcome === 'applied' ? 2 : 1, actual = outcome === 'applied' ? 'front' : 'rear';
+    const result = { sequence: 1, outcome }; await f.report(lensBody(revision, actual, result));
+    const lens = f.state.lens, selection = f.state.selection;
+    assert.equal((await f.report(lensBody(revision, actual, result))).status, 200);
+    assert.equal(f.state.lens, lens); assert.equal(f.state.selection, selection);
+    await lensDenied(f, () => f.report(lensBody(revision, actual, { sequence: 1, outcome: outcome === 'applied' ? 'rejected' : 'applied' })), 409);
+    await lensDenied(f, () => f.report(lensBody(revision + 1, actual, result)), 409);
+    assert.equal((await f.report(lensBody(revision + 1, actual))).status, 200);
+  }
+});
+
+test('Lens O3 superseded result is inert only after valid revision; O4 ahead/absent reject', async () => {
+  const f = await lensFixture(); await f.report();
+  await lensDenied(f, () => f.report(lensBody(2, 'front', { sequence: 1, outcome: 'applied' })), 409); // no selection
+  await f.select(); await f.report(lensBody(2, 'front', { sequence: 1, outcome: 'applied' }));
+  await f.select('rear'); assert.equal(f.state.selection.sequence, 2);
+  const pending = f.state.selection;
+  for (const outcome of ['applied', 'rejected']) {
+    assert.equal((await f.report(lensBody(2, 'front', { sequence: 1, outcome }))).status, 200);
+    assert.equal(f.state.selection, pending);
+  }
+  assert.equal((await f.report(lensBody(3, 'rear', { sequence: 1, outcome: 'rejected' }))).status, 200);
+  assert.equal(f.state.selection, pending);
+  await lensDenied(f, () => f.report(lensBody(2, 'front', { sequence: 1, outcome: 'applied' })), 409);
+  await lensDenied(f, () => f.report(lensBody(4, 'front', { sequence: 3, outcome: 'applied' })), 409);
+  await lensDenied(f, () => f.report(lensBody(4, 'front', { sequence: 0xffffffff, outcome: 'applied' })), 409);
+  assert.equal((await f.report(lensBody(3, 'rear', { sequence: 2, outcome: 'applied' }))).status, 200);
+  const terminal = f.state.selection;
+  assert.equal((await f.report(lensBody(4, 'front', { sequence: 1, outcome: 'rejected' }))).status, 200);
+  assert.equal(f.state.selection, terminal);
+});
+
+test('Lens operator allocates bounded server sequences, one pending and duplicate no-op', async () => {
+  const f = await lensFixture(); await f.report();
+  await lensDenied(f, () => f.select('unknown'), 409);
+  await f.select(); const pending = f.state.selection;
+  assert.equal((await f.select()).status, 202); assert.equal(f.state.selection, pending);
+  await lensDenied(f, () => f.select('rear'), 409);
+  await f.report(lensBody(1, 'rear', { sequence: 1, outcome: 'rejected' })); await f.select('rear');
+  assert.deepEqual(f.state.selection, { sequence: 2, target: 'rear', outcome: null });
+  f.state.selection = { sequence: 0xffffffff, target: 'rear', outcome: 'applied' };
+  await lensDenied(f, () => f.select(), 409);
+  f.state.lens = { ...f.state.lens, revision: 0xffffffff };
+  assert.equal((await f.report(lensBody(0xffffffff))).status, 200);
+  await lensDenied(f, () => f.report(lensBody(1)), 409);
+  await lensDenied(f, () => f.report(lensBody(0x100000000)), 400);
+});
+
+test('Lens strict shapes, uint32, IDs, UTF8 labels and ordered catalog bounds reject atomically', async () => {
+  const f = await lensFixture(); await f.report();
+  for (const revision of [0, -1, true, false, '1', null, 1.5, 0x100000000, Number.MAX_SAFE_INTEGER])
+    await lensDenied(f, () => f.report(lensBody(revision)), 400);
+  for (const body of [undefined, '', ' ', '{}', 'null', '[]', 'true', '1', '{bad',
+    { ...lensBody(), result: undefined }, { ...lensBody(), actual: null },
+    ...['version', 'expected_revision', 'selectable', 'failed', 'reason'].map(key => ({ ...lensBody(), [key]: 1 }))])
+    await lensDenied(f, () => f.report(body, { body }), 400);
+  for (const id of ['', 'x'.repeat(33), 'a b', 'é', 'rear/', 1, null])
+    await lensDenied(f, () => f.report(lensBody(2, 'rear', null, [{ id, label: 'Rear' }])), 400);
+  for (const label of ['', 'a'.repeat(65), 'é'.repeat(33), '\0', '\n', '\u001f', '\u007f', '\ud800', '\udfff', 'x\ud800y', 1, null])
+    await lensDenied(f, () => f.report(lensBody(2, 'rear', null, [{ id: 'rear', label }])), 400);
+  for (const cameras of [[], Array.from({ length: 17 }, (_, i) => ({ id: 'c' + i, label: 'Camera' })),
+    [lensCameras[0], lensCameras[0]], [{ id: 'rear', label: 'Rear', selectable: true }], [null], {},
+    [{ id: 'rear' }], [{ id: 'front', label: 'Front' }]])
+    await lensDenied(f, () => f.report(lensBody(2, 'rear', null, cameras)), 400);
+  for (const result of [{}, [], { sequence: 1, outcome: 'failed' }, { sequence: 1, outcome: null },
+    { sequence: 1, outcome: 'applied', reason: 'no' },
+    ...[0, -1, true, '1', 1.1, 0x100000000].map(sequence => ({ sequence, outcome: 'applied' }))])
+    await lensDenied(f, () => f.report(lensBody(2, 'rear', result)), 400);
+  for (const body of [{}, { target: 'front', sequence: 1 }, { target: 'front', expected_revision: 1 },
+    { target: null }, { target: 'é' }, []]) await lensDenied(f, () => f.select('front', { body }), 400);
+  const cameras = Array.from({ length: 16 }, (_, i) => ({ id: 'c' + i, label: '😀'.repeat(16) }));
+  cameras[0].id = 'a'.repeat(32);
+  assert.equal((await f.report(lensBody(2, cameras[0].id, null, cameras))).status, 200);
+  assert.ok(Buffer.byteLength((await f.getLens()).body) <= 8192);
+  assert.equal(f.state.lens.cameras[0].label, '😀'.repeat(16));
+});
+
+test('Lens exact 8KiB and fatal UTF8 boundaries are independent of legacy body limits', async () => {
+  const f = await lensFixture();
+  const raw = JSON.stringify(lensBody()), exact = raw + ' '.repeat(8192 - Buffer.byteLength(raw));
+  assert.equal((await f.report(exact)).status, 200);
+  await lensDenied(f, () => f.report(exact + ' '), 413);
+  for (const bytes of [[0xc0, 0xaf], [0xe2, 0x82], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80], [0xff]]) {
+    const [prefix, suffix] = raw.split('Rear');
+    const malformed = Buffer.concat([Buffer.from(prefix), Buffer.from(bytes), Buffer.from(suffix)]);
+    await lensDenied(f, () => f.report(malformed), 400);
+  }
+  // A UTF8 BOM is not silently stripped into an accepted JSON request.
+  await lensDenied(f, () => f.report(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(raw)])), 400);
+  assert.equal((await f.send(f.base + '/candidate', { method: 'POST', headers: f.pub,
+    body: JSON.stringify({ candidate: { candidate: 'candidate:1 1 udp 123 192.0.2.8 9000 typ host', sdpMid: '0', sdpMLineIndex: 0 } }) + ' '.repeat(9000) })).status, 202);
+});
+
+const lensBodyReadBoundaries = {
+  revoke: { apply: f => f.store.revoke(f.state), status: { report: 404, select: 404 }, clears: true },
+  expiry: { apply: f => f.clock(60000), status: { report: 404, select: 404 }, clears: true },
+  claim: { apply: f => { f.state.claim.idHash = crypto.createHash('sha256').update('changed').digest(); },
+    status: { report: 401, select: 409 } },
+  capability: { apply: (f, action) => {
+    const hashSlot = { report: 'capabilityHash', select: 'operatorHash' }[action];
+    f.state[hashSlot] = crypto.createHash('sha256').update('changed').digest();
+  }, status: { report: 401, select: 401 } },
+  phase: { apply: f => { f.state.phase = 'offered'; }, status: { report: 409, select: 409 } },
+  active: { apply: f => { f.state.active = false; }, status: { report: 409, select: 409 } },
+  replacement: { apply: f => f.store.rooms.set(f.state.id, { ...f.state, lens: null, selection: null }),
+    status: { report: 404, select: 404 } },
+};
+test('Lens fresh after-body auth/answered checks, revoke and expiry clear retained slots', async () => {
+  const requests = { report: lensBody(2, 'front', { sequence: 1, outcome: 'applied' }), select: 'front' };
+  for (const action of ['report', 'select']) for (const [name, boundary] of Object.entries(lensBodyReadBoundaries)) {
+    const f = await lensFixture(); await f.report(); await f.select();
+    const lens = f.state.lens, selection = f.state.selection;
+    const result = await f[action](requests[action], {
+      beforeBodyRead: () => boundary.apply(f, action)
+    });
+    assert.equal(result.status, boundary.status[action], `${name}/${action}`);
+    if (boundary.clears) {
+      assert.equal(f.state.lens, null); assert.equal(f.state.selection, null);
+      assert.equal((await f.getLens()).status, 404);
+    } else { assert.equal(f.state.lens, lens); assert.equal(f.state.selection, selection); }
+    assert.equal(f.state.deadline, 60000);
+  }
+});
+
+test('Lens state is room-local and diagnostics contain no catalog or body', async () => {
+  const events = [], f = await lensFixture();
+  f.store.diagnostic = event => events.push(event);
+  await f.report(); await f.select();
+  await lensDenied(f, () => f.report({ ...lensBody(), reason: 'private-body' }), 400);
+  const encoded = JSON.stringify(events);
+  for (const value of ['rear', 'front', 'Rear', 'Front', 'private-body', f.room.id, f.pub.authorization, f.claim.claim_id]) assert.equal(encoded.includes(value), false);
+  const other = await lensFixture();
+  assert.deepEqual((await other.getLens()).data, { reported: false, revision: 0, cameras: [], actual: null, selection: null });
+  assert.equal((await f.getLens()).data.selection.sequence, 1);
 });

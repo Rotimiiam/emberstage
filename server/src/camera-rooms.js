@@ -45,6 +45,106 @@ function guestCandidate(text) {
   return protocol;
 }
 const equal = (value, expected) => typeof value === 'string' && value.length <= 256 && crypto.timingSafeEqual(digest(value), expected);
+const LENS_LIMIT = 8192;
+const uint32 = value => Number.isInteger(value) && value >= 1 && value <= 0xffffffff;
+const lensId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(value);
+function lensShape(value, keys) {
+  if (value === null || typeof value !== 'object') fail('CAMERA_BODY_INVALID');
+  if (Array.isArray(value)) fail('CAMERA_BODY_INVALID');
+  if (Object.keys(value).length !== keys.length) fail('CAMERA_BODY_INVALID');
+  if (keys.some(key => !Object.hasOwn(value, key))) fail('CAMERA_BODY_INVALID');
+}
+function lensLabel(label) {
+  if (typeof label !== 'string') fail('CAMERA_BODY_INVALID');
+  const bytes = Buffer.byteLength(label);
+  if (bytes < 1 || bytes > 64) fail('CAMERA_BODY_INVALID');
+  if (/[\u0000-\u001f\u007f]/u.test(label)) fail('CAMERA_BODY_INVALID');
+  if (/[\ud800-\udfff]/u.test(label)) fail('CAMERA_BODY_INVALID');
+  return label;
+}
+function lensCatalog(entries, actual) {
+  if (!Array.isArray(entries)) fail('CAMERA_BODY_INVALID');
+  if (entries.length < 1 || entries.length > 16) fail('CAMERA_BODY_INVALID');
+  const ids = new Set();
+  const cameras = entries.map(camera => {
+    lensShape(camera, ['id', 'label']);
+    if (!lensId(camera.id) || ids.has(camera.id)) fail('CAMERA_BODY_INVALID');
+    ids.add(camera.id);
+    return { id: camera.id, label: lensLabel(camera.label) };
+  });
+  if (!ids.has(actual)) fail('CAMERA_BODY_INVALID');
+  return cameras;
+}
+function lensResult(result) {
+  if (result === null) return null;
+  lensShape(result, ['sequence', 'outcome']);
+  if (!uint32(result.sequence)) fail('CAMERA_BODY_INVALID');
+  if (!['applied', 'rejected'].includes(result.outcome)) fail('CAMERA_BODY_INVALID');
+  return { sequence: result.sequence, outcome: result.outcome };
+}
+function lensReport(body) {
+  lensShape(body, ['revision', 'cameras', 'actual', 'result']);
+  if (!uint32(body.revision)) fail('CAMERA_BODY_INVALID');
+  if (!lensId(body.actual)) fail('CAMERA_BODY_INVALID');
+  const cameras = lensCatalog(body.cameras, body.actual);
+  return { revision: body.revision, cameras, actual: body.actual };
+}
+const lensContent = lens => JSON.stringify({ cameras: lens.cameras, actual: lens.actual });
+function lensRevisionPath(previous, next, selection, result) {
+  if (!previous) return lensInitialReport(next, selection, result);
+  if (next.revision === previous.revision) {
+    if (lensContent(next) !== lensContent(previous)) fail('CAMERA_SIGNAL_REPLAY', 409);
+    return 'same';
+  }
+  if (next.revision !== previous.revision + 1) fail('CAMERA_SIGNAL_REPLAY', 409);
+  return 'next';
+}
+function lensInitialReport(next, selection, result) {
+  if (next.revision !== 1) fail('CAMERA_SIGNAL_REPLAY', 409);
+  if (result !== null || selection !== null) fail('CAMERA_SIGNAL_REPLAY', 409);
+  return 'first';
+}
+function lensMatchingResult(room, next, result, revisionPath) {
+  const previous = room.lens, selection = room.selection;
+  if (selection.outcome !== null) {
+    if (selection.outcome !== result.outcome || revisionPath !== 'same') fail('CAMERA_SIGNAL_REPLAY', 409);
+    return selection; // O2 duplicate is a true no-write transition.
+  }
+  const expectedActual = result.outcome === 'applied' ? selection.target : previous.actual;
+  if (next.actual !== expectedActual) fail('CAMERA_SIGNAL_REPLAY', 409);
+  return { ...selection, outcome: result.outcome }; // O1 validated acknowledgement.
+}
+function lensResultTransition(room, next, result, revisionPath) {
+  const selection = room.selection;
+  if (result === null) return selection; // O0 never resolves a selection.
+  if (!selection) fail('CAMERA_SIGNAL_REPLAY', 409);
+  if (result.sequence > selection.sequence) fail('CAMERA_SIGNAL_REPLAY', 409);
+  if (result.sequence < selection.sequence) return selection; // O3 is inert.
+  return lensMatchingResult(room, next, result, revisionPath);
+}
+function lensReportTransition(room, body) {
+  const next = lensReport(body), result = lensResult(body.result);
+  const revisionPath = lensRevisionPath(room.lens, next, room.selection, result);
+  const selection = lensResultTransition(room, next, result, revisionPath);
+  return { lens: revisionPath === 'same' ? room.lens : next, selection };
+}
+function lensSelectionTransition(room, body) {
+  lensShape(body, ['target']);
+  if (!lensId(body.target)) fail('CAMERA_BODY_INVALID');
+  if (!room.lens) fail('CAMERA_SIGNAL_ORDER', 409);
+  if (!room.lens.cameras.some(camera => camera.id === body.target)) fail('CAMERA_SIGNAL_ORDER', 409);
+  const previous = room.selection;
+  if (previous?.outcome === null) {
+    if (previous.target !== body.target) fail('CAMERA_SIGNAL_REPLAY', 409);
+    return previous;
+  }
+  return nextLensSelection(previous, body.target);
+}
+function nextLensSelection(previous, target) {
+  const sequence = (previous?.sequence ?? 0) + 1;
+  if (!uint32(sequence)) fail('CAMERA_SIGNAL_REPLAY', 409);
+  return { sequence, target, outcome: null };
+}
 
 // Deliberately volatile: restart invalidates every capability and generation.
 export class CameraRooms {
@@ -61,7 +161,10 @@ export class CameraRooms {
     catch { /* diagnostic output must never change signaling behavior */ }
   }
   sweep() {
-    for (const [id, room] of this.rooms) if (room.deadline <= this.now()) this.rooms.delete(id);
+    for (const [id, room] of this.rooms) if (room.deadline <= this.now()) {
+      if (room.guest) room.lens = room.selection = null;
+      this.rooms.delete(id);
+    }
     for (const [key, client] of this.guestClients) if (client.deadline <= this.now()) this.guestClients.delete(key);
   }
   guestLimit(req) {
@@ -101,7 +204,7 @@ export class CameraRooms {
     this.guestLimit(req);
     const id = token(), operator = token(), publisher = token(), deadline = this.now() + TTL;
     this.rooms.set(id, { id, guest: true, operatorHash: digest(operator), capabilityHash: digest(publisher), deadline,
-      active: false, phase: 'waiting', claim: null, offer: null, answer: null, embeddedCandidates: { device: 0, publisher: 0 }, ignoredCandidates: { device: 0, publisher: 0 }, candidates: { device: [], publisher: [] } });
+      active: false, phase: 'waiting', claim: null, offer: null, answer: null, lens: null, selection: null, embeddedCandidates: { device: 0, publisher: 0 }, ignoredCandidates: { device: 0, publisher: 0 }, candidates: { device: [], publisher: [] } });
     this.log('ROOM_CREATED', id);
     return { room: { id, join_url: `${GUEST_ORIGIN}/camera/join/${id}#capability=${publisher}`,
       expires_at: new Date(deadline).toISOString(), operator_capability: operator } };
@@ -226,7 +329,40 @@ export class CameraRooms {
       ...(room.active && room.phase !== 'revoked' ? { active: true } : {}),
       ...(side === 'device' && room.claim && room.phase !== 'revoked' ? { claim_id: room.claim.id, code: room.claim.code, fingerprint: room.claim.fingerprint } : {}) };
   }
-  revoke(room) { this.live(room); room.phase = 'revoked'; room.claim = null; room.offer = room.answer = null; room.candidates = { device: [], publisher: [] }; this.log('ROOM_REVOKED', room.id); return { ok: true }; }
+  lensReady(room) {
+    this.live(room);
+    if (!room.guest) fail('CAMERA_FORBIDDEN', 403);
+    if (!room.active || room.phase !== 'answered') fail('CAMERA_NOT_APPROVED', 409);
+    if (!room.offer || !room.answer) fail('CAMERA_NOT_APPROVED', 409);
+    this.lensClaimReady(room);
+  }
+  lensClaimReady(room) {
+    if (!room.claim) fail('CAMERA_NOT_APPROVED', 409);
+    if (!equal(room.claim.id, room.claim.idHash)) fail('CAMERA_NOT_APPROVED', 409);
+    if (!fingerprintPattern.test(room.claim.fingerprint)) fail('CAMERA_NOT_APPROVED', 409);
+  }
+  lensState(room) {
+    this.lensReady(room);
+    return { reported: room.lens !== null, revision: room.lens?.revision ?? 0,
+      cameras: room.lens?.cameras.map(camera => ({ ...camera })) ?? [], actual: room.lens?.actual ?? null,
+      selection: room.selection ? { ...room.selection } : null };
+  }
+  reportLens(room, body) {
+    this.lensReady(room);
+    // Pure validation computes both slots against pre-mutation state.
+    const transition = lensReportTransition(room, body);
+    if (transition.lens !== room.lens || transition.selection !== room.selection) {
+      Object.assign(room, transition); // One synchronous commit, no validation after it.
+    }
+    return { ok: true };
+  }
+  selectLens(room, body) {
+    this.lensReady(room);
+    const selection = lensSelectionTransition(room, body);
+    if (selection !== room.selection) room.selection = selection;
+    return { ok: true };
+  }
+  revoke(room) { this.live(room); room.phase = 'revoked'; room.claim = null; room.offer = room.answer = null; if (room.guest) room.lens = room.selection = null; room.candidates = { device: [], publisher: [] }; this.log('ROOM_REVOKED', room.id); return { ok: true }; }
 }
 
 export function cameraPath(pathname) { return pathname === '/api/device/camera-rooms' || pathname.startsWith('/api/camera/') || pathname.startsWith('/camera/'); }
@@ -265,6 +401,38 @@ export function cameraError(res, error, json) {
   return json(res, { error: error instanceof CameraError ? error.message : 'CAMERA_INTERNAL_FAILURE' }, error instanceof CameraError ? error.status : 500, { 'Cache-Control': 'no-store' });
 }
 
+function authorizeLensRequest(store, room, req, guestOperator) {
+  const capability = /^Bearer ([^\s]+)$/.exec(req.headers.authorization || '')?.[1];
+  if (guestOperator) store.operator(room, capability);
+  else store.publisher(room, capability, req.headers['x-camera-claim']);
+  store.lensReady(room);
+}
+async function readLensBody(req) {
+  let size = 0; const chunks = [];
+  for await (const chunk of req) {
+    size += Buffer.byteLength(chunk);
+    if (size > LENS_LIMIT) fail('CAMERA_BODY_LIMIT', 413);
+    chunks.push(Buffer.from(chunk));
+  }
+  let body;
+  try {
+    const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
+    body = JSON.parse(raw || '{}');
+  } catch { fail('CAMERA_BODY_INVALID'); }
+  if (body === null || typeof body !== 'object') fail('CAMERA_BODY_INVALID');
+  if (Array.isArray(body)) fail('CAMERA_BODY_INVALID');
+  return body;
+}
+function lensResponse(store, room, request) {
+  let data, status = 200;
+  if (request.action === 'lens-selection') {
+    data = store.selectLens(room, request.body); status = 202;
+  } else if (request.method === 'GET') data = store.lensState(room);
+  else data = store.reportLens(room, request.body);
+  if (Buffer.byteLength(JSON.stringify(data)) > LENS_LIMIT) fail('CAMERA_BODY_LIMIT', 413);
+  return { data, status };
+}
+
 export function installCameraRoutes({ addRoute, authAndAuthorize, json, config, deviceActive, store }) {
   store = store || new CameraRooms({ diagnostic: writeCameraDiagnostic });
   const page = fs.readFileSync(new URL('../public/camera.html', import.meta.url), 'utf8');
@@ -279,6 +447,8 @@ export function installCameraRoutes({ addRoute, authAndAuthorize, json, config, 
     try {
       if (process.env.CAMERA_ROOMS_ENABLED !== 'true') fail('CAMERA_DISABLED', 503);
       const room = req.params.id ? store.get(req.params.id) : undefined;
+      const lens = ['lens-state', 'lens-selection'].includes(action);
+      if (lens && !room?.guest) fail('CAMERA_FORBIDDEN', 403);
       if (room) diagnosticRoom = room.id;
       const guestStatic = ['script', 'logo', 'font', 'font-license'].includes(action) && req.headers.host === new URL(GUEST_ORIGIN).host;
       const origin = action === 'guest-create' ? guestCreateSecurity(req) : room?.guest || guestStatic ? guestCameraSecurity(req, navigation)
@@ -310,8 +480,10 @@ export function installCameraRoutes({ addRoute, authAndAuthorize, json, config, 
           store.publisher(room, match?.[1], req.headers['x-camera-claim'], action === 'claim');
         }
       }
+      if (lens) authorizeLensRequest(store, room, req, guestOperator);
       let body = {};
-      if (req.method === 'POST') {
+      if (lens && req.method === 'POST') body = await readLensBody(req);
+      else if (req.method === 'POST') {
         let size = 0; const chunks = [];
         for await (const chunk of req) { size += Buffer.byteLength(chunk); if (size > 48 * 1024) fail('CAMERA_BODY_LIMIT', 413); chunks.push(Buffer.from(chunk)); }
         const raw = Buffer.concat(chunks).toString();
@@ -332,6 +504,11 @@ export function installCameraRoutes({ addRoute, authAndAuthorize, json, config, 
         if (fresh.type !== 'device' || fresh.device.status !== 'active') fail('CAMERA_FORBIDDEN', 403);
         device = fresh.device;
         if (room) store.device(room, device);
+      }
+      if (lens) {
+        authorizeLensRequest(store, room, req, guestOperator);
+        const { data, status } = lensResponse(store, room, { action, method: req.method, body });
+        return json(res, data, status, { 'Cache-Control': 'no-store' });
       }
       const actor = device || guestOperator ? 'device' : 'publisher';
       if (action === 'guest-create') return json(res, store.createGuest(req), 200, { 'Cache-Control': 'no-store' });
@@ -368,6 +545,9 @@ export function installCameraRoutes({ addRoute, authAndAuthorize, json, config, 
   const route = (method, path, side, action, nav = false) => addRoute(method, path, wrap(side, action, nav), null, false);
   route('POST', '/api/device/camera-rooms', 'device', 'create');
   route('POST', '/api/camera/guest-rooms', 'public', 'guest-create');
+  route('GET', '/api/camera/rooms/:id/lens-state', 'both', 'lens-state');
+  route('POST', '/api/camera/rooms/:id/lens-state', 'publisher', 'lens-state');
+  route('POST', '/api/camera/rooms/:id/lens-selection', 'device', 'lens-selection');
   route('GET', '/camera/join/:id', 'public', 'page', true);
   route('GET', '/camera/camera.js', 'public', 'script', true);
   route('GET', '/camera/brand.svg', 'public', 'logo', true);
