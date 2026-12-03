@@ -173,14 +173,13 @@ test('Stitch layout: headings do not style Channels content and active navigatio
   assert.doesNotMatch(js, /class="connections-details"/);
 });
 
-test('Stitch Devices: the actual device list precedes pairing and encoder details start closed', () => {
+test('Stitch Devices cleanup: manual pairing is absent and encoder details start closed', () => {
   const render = js.match(/^function renderDevicesPanel\([^]*?^\}/m)?.[0];
   assert.ok(render);
-  assert.ok(render.indexOf('device-list-card') < render.indexOf('pairing-card'));
-  assert.match(render, /id="pairing-code-form"/);
-  assert.match(render, /<label class="pairing-name-field" for="pairing-device-name">[\s\S]*?Device name[\s\S]*?<input id="pairing-device-name"/);
+  assert.match(render, /device-list-card/);
+  assert.doesNotMatch(render, /pairing-card|pairing-code-form|pairing-device-name|pairingLiveCard/);
   assert.match(render, /data-action="revoke-device"/);
-  assert.match(css, /\.pairing-name-field/);
+  assert.match(js, /subtitle: 'Device access and encoder setup\.'/);
   const details = html.match(/<details\b[^>]*class="portal-details encoder-details"[^>]*>/)?.[0];
   assert.ok(details);
   assert.doesNotMatch(details, /\bopen\b/);

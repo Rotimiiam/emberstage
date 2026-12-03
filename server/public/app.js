@@ -179,7 +179,7 @@ const PORTAL_VIEWS = {
   devices: {
     kicker: 'Portal Studio',
     title: 'Devices',
-    subtitle: 'Pairing codes, device access, and encoder setup.'
+    subtitle: 'Device access and encoder setup.'
   },
   workspace: {
     kicker: 'Portal Studio',
@@ -417,7 +417,7 @@ function billingCheckoutReason() {
   const workspaceBilling = state.billing.workspace;
   if (!workspaceBilling) return 'Billing details are still loading.';
   if (workspaceBilling.checkoutAvailable) return '';
-  return workspaceBilling.checkoutUnavailableReason || 'Checkout is unavailable right now.';
+  return 'Billing is temporarily unavailable.';
 }
 
 function billingReturnStatusType(flow) {
@@ -2806,7 +2806,6 @@ function pairingLiveCard() {
 function renderDevicesPanel() {
   const devices = state.setup.devices || [];
   const activeDevice = selectedDevice();
-  const pairingBlocked = pairingBlockedReason();
   document.getElementById('devices-panel').innerHTML = `
     <div class="panel-stack devices-panel-layout">
       ${renderStatus('devices')}
@@ -2830,22 +2829,6 @@ function renderDevicesPanel() {
             </div>
           </article>
         `).join('') : '<div class="empty-state-inline">No devices paired yet.</div>'}
-        </div>
-      </section>
-      <section class="card panel pairing-card">
-        <div class="pairing-shell">
-          <div>
-            <h3>${pairingTitle(pairingBlocked)}</h3>
-            <p class="section-copy">${escapeHtml(pairingBlocked || 'The dock uses this short-lived code once, then keeps its own device session.')}</p>
-          </div>
-          <form id="pairing-code-form" class="pairing-inline-form">
-            <label class="pairing-name-field" for="pairing-device-name">
-              <span>Device name</span>
-              <input id="pairing-device-name" class="form-control" type="text" name="deviceName" value="${escapeHtml(state.linkCode?.deviceName || '')}" placeholder="e.g. Main desk" ${pairingNameDisabledAttr(pairingBlocked)}>
-            </label>
-            <button class="btn" type="submit" ${pairingSubmitDisabledAttr(pairingBlocked)}>${pairingSubmitLabel()}</button>
-          </form>
-          ${pairingLiveCard()}
         </div>
       </section>
     </div>
@@ -2896,7 +2879,7 @@ function subscriptionCheckoutDisabled(canCheckout) {
 
 function subscriptionPortalLabel(subscription) {
   if (isBusy('billing-portal')) return 'Opening…';
-  return subscription.manageAvailable ? 'Manage subscription' : 'Portal unavailable';
+  return 'Manage subscription';
 }
 
 function subscriptionPortalDisabled(canManage) {
@@ -2940,7 +2923,6 @@ function subscriptionHero(view) {
           <div class="billing-pill-row">
             ${statusChip(entitlement.plan === 'pro' ? 'Emberstage Pro' : 'Free local core', entitlement.plan === 'pro' ? 'success' : 'muted')}
             ${subscriptionStatusChip(subscription, entitlement)}
-            ${statusChip(billingModeLabel(mode), modeTone)}
           </div>
         </div>
         <div class="subscription-price-panel ${entitlement.plan === 'pro' ? '' : 'is-free'}">
@@ -3265,7 +3247,6 @@ function renderSubscriptionPanel() {
       ${subscriptionMetrics(entitlement, plan)}
       ${subscriptionCards(entitlement, limitSummary, manager)}
       <div class="billing-detail-list">
-        <div class="billing-detail-row"><span>Checkout mode</span><strong>${escapeHtml(billingModeCopy(mode))}</strong></div>
         <div class="billing-detail-row"><span>Cancel anytime</span><strong>${escapeHtml(entitlement.plan === 'pro' ? 'Yes. Paid access runs until period end.' : 'Upgrade only when you need streaming control.')}</strong></div>
         <div class="billing-detail-row"><span>Relay hosting</span><strong>Requires a configured relay; unlimited bandwidth is not included.</strong></div>
       </div>

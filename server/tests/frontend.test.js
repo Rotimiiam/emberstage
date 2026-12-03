@@ -140,6 +140,8 @@ test('frontend: revoked devices are absent from the paired list and encoder choi
   assert.doesNotMatch(elements['devices-panel'].innerHTML, /Revoked desk|revoked-device/);
   assert.match(elements['devices-panel'].innerHTML, /Pending desk/);
   assert.match(elements['devices-panel'].innerHTML, /Active desk/);
+  assert.doesNotMatch(elements['devices-panel'].innerHTML, /pairing-card|pairing-code-form|Generate code/);
+  assert.match(elements['devices-panel'].innerHTML, /data-action="rotate-ingest-key" data-device-id="pending-device" disabled/);
   assert.doesNotMatch(portal.encoderDeviceOptions(), /revoked-device/);
   assert.equal(payload.devices, devices, 'filtering does not alter the API records');
   assert.equal(payload.devices.length, 3);
@@ -149,6 +151,43 @@ test('frontend: revoked devices are absent from the paired list and encoder choi
   assert.equal(portal.state.selectedDeviceId, '');
   assert.match(elements['devices-panel'].innerHTML, /No devices paired yet/);
   assert.equal(portal.encoderDeviceOptions().trim(), '');
+});
+
+test('frontend: billing hides setup diagnostics without changing entitlement or enabling payments', () => {
+  const { document, window, localStorage, elements } = createMockDOM();
+  const context = vm.createContext({
+    document, window, localStorage, sessionStorage: localStorage, location: window.location,
+    AbortController, console, URL, URLSearchParams,
+    clearTimeout() {}, setTimeout() {}, setInterval() {},
+    fetch: async () => ({ ok: true, text: async () => '{}' })
+  });
+  vm.runInContext(fs.readFileSync(appJsPath, 'utf8'), context);
+  const portal = vm.runInContext('({ state, renderSubscriptionPanel, billingCheckoutReason })', context);
+  portal.state.activeWorkspace = { id: 'fixture-workspace', name: 'Fixture workspace' };
+  portal.state.activeWorkspaceRole = 'owner';
+  const billing = {
+    checkoutAvailable: false, mode: 'unconfigured',
+    checkoutUnavailableReason: 'Paystack NGN billing is not configured.',
+    plan: { name: 'Emberstage Pro', amount: 300000, currency: 'NGN', interval: 'monthly',
+      maxDevices: 3, maxDestinations: 3, maxActiveBroadcasts: 1 },
+    entitlement: { plan: 'pro', paidUntil: '2027-11-25T15:03:00Z', canStream: true,
+      maxDevices: 3, maxDestinations: 3, maxActiveBroadcasts: 1 },
+    subscription: { status: 'active', manageAvailable: false }
+  };
+  portal.state.billing.workspace = billing;
+  const before = JSON.stringify(billing);
+  portal.renderSubscriptionPanel();
+  const html = elements['subscription-panel'].innerHTML;
+  assert.doesNotMatch(html, /Paystack|Checkout mode|not configured|Live keys/);
+  assert.match(html, /Billing is temporarily unavailable/);
+  assert.match(html, /Emberstage Pro/);
+  assert.match(html, /2027/);
+  assert.match(html, /data-action="billing-checkout" disabled>Pro is active/);
+  assert.match(html, /data-action="billing-portal" disabled>Manage subscription/);
+  assert.equal(portal.billingCheckoutReason(), 'Billing is temporarily unavailable.');
+  assert.equal(JSON.stringify(billing), before, 'display cleanup must not change server billing data');
+  billing.checkoutAvailable = true;
+  assert.equal(portal.billingCheckoutReason(), '');
 });
 
 test('frontend: getSelectedBroadcastForTarget prioritization and logout secrets cleanup', async () => {
