@@ -1,6 +1,58 @@
 # Dedicated personal AWS account portal
 
-## Current UI cleanup release (2026-12-03)
+## Current incoming-preview release (2026-12-03)
+
+Release and 66-entry manifest
+`17c56c7638252a654ab55f4f225b84d683c121450437aa6744a6093af2fffec0`
+is **finalized** at https://account.emberstage.live/app. It applies the exact
+15-file `79f4b50` preview/dialog overlay to `dd1c352d…`, preserving all 51
+unlisted files, including Phone Lens and account/organization implementations.
+The two package metadata files changed; installed dependencies did not.
+
+The owner approved the single-worker workaround after sealed Linux v30 passed
+the full encoder/preview/lifecycle flow. Global nginx HTTP/TLS workers changed
+from two to one; this is not a repair or a pass for the defective two-worker
+RTMP auto-push configuration. Both services restarted once for the cutover.
+
+Preview is enabled through a separate `/etc/emberstage/preview.env`. The original
+`runtime.env` remains exact. Encoders use
+`rtmps://live.emberstage.live:8443/live`; internal readers still use
+`rtmp://127.0.0.1/live`. The proxy binds upstream to `127.0.0.2`, outside the
+exact `127.0.0.1` play ACL. The extracted, ABI-matched stream module is pinned at
+`/opt/emberstage/modules/ngx_stream_module-1.24.0-2ubuntu7.21.so`
+(SHA256 `d6f44a0b88b0e5155527e0c2311ea4aa3cca95c64239bba5b0fbc1243ace00b4`).
+No package installation or maintainer script ran.
+
+The reviewed controller `36bc0dc` passed 19 tests on both Mac and target Linux,
+including interrupted config installation and resumable atomic rollback. Host
+acceptance verified one nginx worker, exact listener ownership, the expected TLS
+certificate, and UID999:GID988 write access to the service's private 64-MiB tmpfs.
+Public checks passed TLS1.3 on 8443 and four exact portal/player asset hashes;
+1935 and 3000 remain externally closed or filtered. Only rule
+`sgr-0c22a9215d8ef30b8` was added to `sg-094d6c0cadc76c6f1`, allowing TCP8443;
+all prior rules remain exact. Remove only that new rule before any future rollback.
+
+Independent read-only post-checks matched every row in all 35 tables to the
+stopped-writer backup. DB inode `66305:310626` and schema remain unchanged:
+1 user/workspace/membership, 20 devices, 2 device sessions and 2 auth sessions.
+Dependencies, protected secrets/configuration, auth/billing contracts, backup and
+Certbot timers/hooks remain preserved. App PID73443 and nginx PID73461 were
+active with zero automatic restarts at final verification. No production test
+account, payment, provider reconnect or broadcast was created.
+
+Consumed controller SHA256:
+`eb54328462b54bddb9883b5cb224c78c297dfa55087cabe7096d6ff99078f978`.
+Receipt `16b121651f04e0b70746e49b57fd4c5e084d87788efe5d6f823d7ed8caa0758c`
+is finalized under `/var/backups/emberstage/preview-79f4b50/`; tools are retained
+under `/opt/emberstage/preview-cutover-36bc0dc/`. Evidence includes
+`parent-preactivate.json`, `public-ingress-proof.json`, `parent-final-proof.json`
+and the exact SG before/added records. Retain old code, configuration and backups.
+Never replay activation or restore an older database; recovery after finalization
+requires fresh code/config/network bindings. Native Safari, measured delay/egress
+and production broadcast playback remain untested; working media proof is the
+isolated single-worker rehearsal and local Chrome fixture in `STREAM_PREVIEW.md`.
+
+## Retained UI cleanup release (2026-12-03)
 
 Release and 63-entry manifest
 `dd1c352da5f8aa6ee34022eb9fdd28cb95e860aef8c54d51eb864836e3f799eb`
