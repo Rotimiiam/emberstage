@@ -304,6 +304,24 @@ class ControllerTests(unittest.TestCase):
         path.write_bytes(c.encoded({'phase': 'finalized_after_explicit_parent_verify'}))
         self.staged()
 
+    def test_terminal_foreign_journal_prunes_service_owned_rehearsal_only_after_verification(self):
+        foreign = c.FOREIGN_ROOTS[0]; foreign.mkdir()
+        transaction = foreign / 'synthetic-prior'; transaction.mkdir()
+        path = transaction / 'journal.json'
+        guest = transaction / 'guest' / 'data'; guest.mkdir(parents=True)
+        original = c.trusted
+        def reject_guest(p, private=False):
+            if transaction / 'guest' in [Path(p), *Path(p).parents]:
+                raise ValueError('SERVICE_OWNED_REHEARSAL')
+            return original(p, private)
+        with patch.object(c, 'trusted', reject_guest):
+            path.write_bytes(c.encoded({'phase': 'migration_started'}))
+            with self.assertRaises(ValueError): c.active_journals()
+            path.write_bytes(c.encoded({'phase': 'finalized_after_explicit_parent_verification'}))
+            self.assertEqual(c.active_journals(), [])
+            path.write_text('{invalid')
+            with self.assertRaises(ValueError): c.active_journals()
+
     def test_sigterm_during_migration_is_stopped_ambiguous_and_never_restarted(self):
         args = self.staged()
         original = self.runner

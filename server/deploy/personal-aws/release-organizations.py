@@ -560,6 +560,13 @@ def active_journals():
         trusted(root)
         for base, dirs, files in os.walk(root, followlinks=False):
             trusted(base)
+            if 'journal.json' in files:
+                value = json.loads(trusted(Path(base) / 'journal.json', True).read_bytes())
+                require(value.get('phase') in FOREIGN_TERMINAL)
+                # A verified terminal transaction contains inert rehearsal
+                # artifacts, including service-owned clone directories. They
+                # are not independent deployment journals; never traverse them.
+                dirs.clear()
             for name in list(dirs):
                 p = Path(base) / name
                 if p == RETENTION:
