@@ -1620,7 +1620,10 @@ function applyWorkspaceIdentity(workspaceResult) {
 }
 
 function applyWorkspaceSetup(setupResult, providersResult) {
-  state.setup = setupResult || { ingestServer: '', devices: [], stream: null, destinations: [] };
+  state.setup = {
+    ...(setupResult || { ingestServer: '', stream: null, destinations: [] }),
+    devices: (setupResult?.devices || []).filter((device) => device.status !== 'revoked')
+  };
   state.providers = providersResult?.providers || {};
   if (providersResult?.success === true) clearConnectedProviderPendingStatuses();
 }

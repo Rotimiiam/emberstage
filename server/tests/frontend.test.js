@@ -116,6 +116,41 @@ function createMockDOM() {
   };
 }
 
+test('frontend: revoked devices are absent from the paired list and encoder choices', () => {
+  const { document, window, localStorage, elements } = createMockDOM();
+  const context = vm.createContext({
+    document, window, localStorage, sessionStorage: localStorage, location: window.location,
+    AbortController, console, URL, URLSearchParams,
+    clearTimeout() {}, setTimeout() {}, setInterval() {},
+    fetch: async () => ({ ok: true, text: async () => '{}' })
+  });
+  vm.runInContext(fs.readFileSync(appJsPath, 'utf8'), context);
+  const portal = vm.runInContext('({ state, applyWorkspaceSetup, reconcileSelectedDevice, renderDevicesPanel, encoderDeviceOptions })', context);
+  const devices = [
+    { id: 'revoked-device', name: 'Revoked desk', status: 'revoked' },
+    { id: 'pending-device', name: 'Pending desk', status: 'pending' },
+    { id: 'active-device', name: 'Active desk', status: 'active' }
+  ];
+  const payload = { devices, stream: null, destinations: [] };
+  portal.state.selectedDeviceId = 'revoked-device';
+  portal.applyWorkspaceSetup(payload, { providers: {} });
+  portal.reconcileSelectedDevice();
+  portal.renderDevicesPanel();
+  assert.equal(portal.state.selectedDeviceId, 'active-device');
+  assert.doesNotMatch(elements['devices-panel'].innerHTML, /Revoked desk|revoked-device/);
+  assert.match(elements['devices-panel'].innerHTML, /Pending desk/);
+  assert.match(elements['devices-panel'].innerHTML, /Active desk/);
+  assert.doesNotMatch(portal.encoderDeviceOptions(), /revoked-device/);
+  assert.equal(payload.devices, devices, 'filtering does not alter the API records');
+  assert.equal(payload.devices.length, 3);
+  portal.applyWorkspaceSetup({ devices: [devices[0]], stream: null }, {});
+  portal.reconcileSelectedDevice();
+  portal.renderDevicesPanel();
+  assert.equal(portal.state.selectedDeviceId, '');
+  assert.match(elements['devices-panel'].innerHTML, /No devices paired yet/);
+  assert.equal(portal.encoderDeviceOptions().trim(), '');
+});
+
 test('frontend: getSelectedBroadcastForTarget prioritization and logout secrets cleanup', async () => {
   const { document, window, localStorage, elements } = createMockDOM();
   const context = vm.createContext({
