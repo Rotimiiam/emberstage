@@ -166,22 +166,20 @@ The [framework assessment](AUTH_FRAMEWORK_ASSESSMENT.md) explains the choice and
 incompatible defaults. The live implementation uses supported integration hooks
 to enforce the application contract rather than adopting those defaults.
 
-With `APP_BASE_URL=https://account.emberstage.live`, register these exact URLs:
+Direct account sign-in supports Google and Facebook only. With
+`APP_BASE_URL=https://account.emberstage.live`, register these exact URLs:
 
 - Google: `https://account.emberstage.live/api/auth/callback/google`
 - Facebook: `https://account.emberstage.live/api/auth/callback/facebook`
-- Twitch: `https://account.emberstage.live/api/auth/callback/twitch` (not activated)
-
 Google/Facebook retain their older `/api/auth/PROVIDER/callback` entries for the
 retained custom-code rollback base; existing credentials were not replaced.
 
 Set `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET`,
 `AUTH_FACEBOOK_CLIENT_ID`, `AUTH_FACEBOOK_CLIENT_SECRET`,
-`AUTH_FACEBOOK_API_VERSION` (default `v25.0`), `AUTH_TWITCH_CLIENT_ID`, and
-`AUTH_TWITCH_CLIENT_SECRET`. Redirect URIs derive strictly from `APP_BASE_URL`;
-no independent redirect override. Use separate account-login apps/credentials
-from streaming integrations. `GOOGLE_*`, `NANGO_*`, broadcast `TWITCH_*`, and
-broadcast `FACEBOOK_*` do not enable these endpoints.
+`AUTH_FACEBOOK_API_VERSION` (default `v25.0`). Redirect URIs derive strictly from
+`APP_BASE_URL`; no independent redirect override. Use separate account-login
+apps/credentials from streaming integrations. Twitch remains a separate Nango
+streaming destination; its credentials do not enable account sign-in.
 
 ### Google setup checkpoint — 30 November 2026
 

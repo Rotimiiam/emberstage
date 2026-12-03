@@ -54,8 +54,6 @@ export const config = {
   get AUTH_GOOGLE_CLIENT_SECRET() { return process.env.AUTH_GOOGLE_CLIENT_SECRET || null; },
   get AUTH_FACEBOOK_CLIENT_ID() { return process.env.AUTH_FACEBOOK_CLIENT_ID || null; },
   get AUTH_FACEBOOK_CLIENT_SECRET() { return process.env.AUTH_FACEBOOK_CLIENT_SECRET || null; },
-  get AUTH_TWITCH_CLIENT_ID() { return process.env.AUTH_TWITCH_CLIENT_ID || null; },
-  get AUTH_TWITCH_CLIENT_SECRET() { return process.env.AUTH_TWITCH_CLIENT_SECRET || null; },
   get AUTH_HIBP_ENABLED() {
     if (process.env.AUTH_HIBP_ENABLED === 'true') return true;
     if (process.env.AUTH_HIBP_ENABLED === 'false') return false;

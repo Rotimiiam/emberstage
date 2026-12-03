@@ -1274,12 +1274,13 @@ test('12b. Streaming dock keeps pairing safe and never exposes persistent OBS cr
 
 test('13. Better Auth provider contract, browser state, and host binding', async (t) => {
   isolateAuthConfig(t, ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REDIRECT_URI',
-    'TWITCH_CLIENT_ID', 'TWITCH_CLIENT_SECRET', 'FACEBOOK_CLIENT_ID', 'FACEBOOK_CLIENT_SECRET',
+    'TWITCH_CLIENT_ID', 'TWITCH_CLIENT_SECRET', 'AUTH_TWITCH_CLIENT_ID', 'AUTH_TWITCH_CLIENT_SECRET',
+    'FACEBOOK_CLIENT_ID', 'FACEBOOK_CLIENT_SECRET',
     'NANGO_BASE_URL', 'NANGO_SECRET_KEY', 'NODE_ENV', 'APP_BASE_URL', 'ENCRYPTION_SECRET', 'HOST']);
   process.env.NODE_ENV = 'test';
   process.env.APP_BASE_URL = baseUrl;
   process.env.ENCRYPTION_SECRET = 'test-secret-key-must-be-long-and-secure-32-bytes!';
-  const providers = ['google', 'facebook', 'twitch'];
+  const providers = ['google', 'facebook'];
   const readConfig = async () => {
     const response = await fetch(`${baseUrl}/api/auth/config`);
     assert.equal(response.status, 200);
@@ -1288,6 +1289,8 @@ test('13. Better Auth provider contract, browser state, and host binding', async
   };
   for (const key of ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'TWITCH_CLIENT_ID',
     'TWITCH_CLIENT_SECRET', 'FACEBOOK_CLIENT_ID', 'FACEBOOK_CLIENT_SECRET', 'NANGO_SECRET_KEY']) process.env[key] = 'synthetic-non-account-config';
+  process.env.AUTH_TWITCH_CLIENT_ID = 'stale-direct-twitch-client';
+  process.env.AUTH_TWITCH_CLIENT_SECRET = 'stale-direct-twitch-secret';
   process.env.GOOGLE_REDIRECT_URI = `${baseUrl}/api/auth/google/callback`;
   process.env.NANGO_BASE_URL = 'https://nango.invalid';
   for (const provider of providers) {
@@ -1299,6 +1302,8 @@ test('13. Better Auth provider contract, browser state, and host binding', async
     process.env[`AUTH_${provider.toUpperCase()}_CLIENT_SECRET`] = `${provider}-synthetic-account-secret`;
   }
   const publicConfig = await readConfig();
+  assert.equal(publicConfig.twitch, undefined, 'direct account config omits Twitch even when stale credentials exist');
+  assert.equal((await fetch(`${baseUrl}/api/auth/twitch/start`, { redirect: 'manual' })).status, 404);
   for (const provider of providers) {
     assert.deepEqual(publicConfig[provider], { enabled: true, startUrl: `/api/auth/${provider}/start`, signupUrl: `/api/auth/${provider}/start?intent=signup` });
     assert.ok(!JSON.stringify(publicConfig).includes(process.env[`AUTH_${provider.toUpperCase()}_CLIENT_SECRET`]));
@@ -1307,11 +1312,11 @@ test('13. Better Auth provider contract, browser state, and host binding', async
     assert.equal(start.status, 302, `${provider}: ${startError}`);
     assert.equal(start.headers.get('cache-control'), 'no-store');
     const authorization = new URL(start.headers.get('location'));
-    assert.equal(authorization.origin, { google: 'https://accounts.google.com', facebook: 'https://www.facebook.com', twitch: 'https://id.twitch.tv' }[provider]);
+    assert.equal(authorization.origin, { google: 'https://accounts.google.com', facebook: 'https://www.facebook.com' }[provider]);
     assert.equal(authorization.searchParams.get('client_id'), `${provider}-account-test-client`);
     assert.equal(authorization.searchParams.get('redirect_uri'), `${baseUrl}/api/auth/callback/${provider}`);
     const scopes = authorization.searchParams.get('scope').split(/[ ,]+/);
-    for (const scope of { google: ['openid', 'email', 'profile'], facebook: ['email', 'public_profile'], twitch: ['user:read:email'] }[provider]) assert.ok(scopes.includes(scope));
+    for (const scope of { google: ['openid', 'email', 'profile'], facebook: ['email', 'public_profile'] }[provider]) assert.ok(scopes.includes(scope));
     const state = authorization.searchParams.get('state');
     assert.ok(state);
     const stateRow = queryAll('SELECT * FROM auth_verifications').find(row => JSON.parse(row.value).oauthState === state);

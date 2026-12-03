@@ -71,7 +71,7 @@ test('separate explicit signing secret and strict origin are mandatory', () => {
   assert.equal(options.session.disableSessionRefresh, true);
   assert.equal(options.secondaryStorage, undefined);
   assert.deepEqual(options.account.accountLinking, { enabled: true, disableImplicitLinking: true,
-    allowUnlinkingAll: false, trustedProviders: ['google', 'facebook', 'twitch'],
+    allowUnlinkingAll: false, trustedProviders: ['google', 'facebook'],
     allowDifferentEmails: true, updateUserInfoOnLink: false });
 });
 
@@ -163,53 +163,33 @@ test('Google email authority distinguishes Gmail/HD from third-party verified cl
   assert.equal(googleProfilePolicy({ email: 'fixture@gmail.com', email_verified: false }).emailVerified, false);
 });
 
-test('Twitch uses fixed maintained generic PKCE exchange and client-bound identity hook', async () => {
+test('Twitch is not registered as a direct account provider even when legacy credentials exist', async () => {
   const database = fixture();
   try {
-    const verifier = 'v'.repeat(64);
-    let tokenExchanges = 0, expectedVerifier;
-    globalThis.fetch = async (input, init) => {
-      const request = input instanceof Request ? input : new Request(input, init);
-      if (request.url === 'https://id.twitch.tv/oauth2/validate') return Response.json({ client_id: 'synthetic-client', user_id: 'subject', expires_in: 3600, scopes: ['user:read:email'] });
-      if (request.url === 'https://api.twitch.tv/helix/users') return Response.json({ data: [{ id: 'subject', email: 'fixture@example.invalid' }] });
-      assert.equal(request.url, 'https://id.twitch.tv/oauth2/token');
-      tokenExchanges++;
-      const body = new URLSearchParams(await request.text());
-      assert.equal(crypto.createHash('sha256').update(body.get('code_verifier')).digest('base64url'), expectedVerifier);
-      assert.equal(body.get('client_secret'), 'synthetic-client-secret');
-      return Response.json({ access_token: 'synthetic-token', expires_in: 3600, token_type: 'bearer' });
-    };
     const runtime = createAccountAuthRuntime({ database, settings: { ...settings,
       AUTH_TWITCH_CLIENT_ID: 'synthetic-client', AUTH_TWITCH_CLIENT_SECRET: 'synthetic-client-secret' } });
-    const provider = (await runtime.auth.$context).socialProviders.find(provider => provider.id === 'twitch');
-    const url = await provider.createAuthorizationURL({ state: 'synthetic-state', codeVerifier: verifier, redirectURI: origin + '/api/auth/callback/twitch' });
-    assert.equal(url.origin, 'https://id.twitch.tv');
-    assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
-    assert.equal(url.searchParams.get('code_challenge'), crypto.createHash('sha256').update(verifier).digest('base64url'));
-    assert.equal(url.searchParams.get('scope'), 'user:read:email');
-    const start = await runtime.call(req(), '/sign-in/social', { provider: 'twitch', callbackURL: origin + '/app', disableRedirect: true });
-    const started = new URL((await start.json()).url);
-    expectedVerifier = started.searchParams.get('code_challenge');
-    await runtime.call(req(cookiesOf(start), '/api/auth/callback/twitch?code=synthetic-code&state=' + started.searchParams.get('state')), '/callback/twitch');
-    assert.equal(tokenExchanges, 1);
-    globalThis.fetch = denyFetch;
-    const valid = { client_id: 'synthetic-client', user_id: 'subject', expires_in: 3600, scopes: ['user:read:email'] };
-    let count = 0;
-    const profile = twitchUserInfo('synthetic-client', async url => {
-      count++;
-      if (url === 'https://id.twitch.tv/oauth2/validate') return { data: valid };
-      assert.equal(url, 'https://api.twitch.tv/helix/users');
-      return { data: { data: [{ id: 'subject', email: 'fixture@example.invalid' }] } };
-    });
-    assert.equal((await profile({ accessToken: 'synthetic-token', idToken: 'untrusted-ignored' })).emailVerified, false);
-    assert.equal(count, 2);
-    for (const invalid of [{ ...valid, client_id: 'other-client' }, { ...valid, expires_in: 0 }, { ...valid, scopes: [] }]) {
-      const reject = twitchUserInfo('synthetic-client', async () => ({ data: invalid }));
-      assert.equal(await reject({ accessToken: 'synthetic-token' }), null);
-    }
-    const mismatch = twitchUserInfo('synthetic-client', async url => ({ data: url.endsWith('/validate') ? valid : { data: [{ id: 'other', email: 'fixture@example.invalid' }] } }));
-    assert.equal(await mismatch({ accessToken: 'synthetic-token' }), null);
-  } finally { globalThis.fetch = denyFetch; database.close(); }
+    const providers = (await runtime.auth.$context).socialProviders.map(provider => provider.id);
+    assert.equal(providers.includes('twitch'), false);
+  } finally { database.close(); }
+});
+
+test('Twitch profile validation helper retains strict client, subject, and scope checks', async () => {
+  const valid = { client_id: 'synthetic-client', user_id: 'subject', expires_in: 3600, scopes: ['user:read:email'] };
+  let count = 0;
+  const profile = twitchUserInfo('synthetic-client', async url => {
+    count++;
+    if (url === 'https://id.twitch.tv/oauth2/validate') return { data: valid };
+    assert.equal(url, 'https://api.twitch.tv/helix/users');
+    return { data: { data: [{ id: 'subject', email: 'fixture@example.invalid' }] } };
+  });
+  assert.equal((await profile({ accessToken: 'synthetic-token', idToken: 'untrusted-ignored' })).emailVerified, false);
+  assert.equal(count, 2);
+  for (const invalid of [{ ...valid, client_id: 'other-client' }, { ...valid, expires_in: 0 }, { ...valid, scopes: [] }]) {
+    const reject = twitchUserInfo('synthetic-client', async () => ({ data: invalid }));
+    assert.equal(await reject({ accessToken: 'synthetic-token' }), null);
+  }
+  const mismatch = twitchUserInfo('synthetic-client', async url => ({ data: url.endsWith('/validate') ? valid : { data: [{ id: 'other', email: 'fixture@example.invalid' }] } }));
+  assert.equal(await mismatch({ accessToken: 'synthetic-token' }), null);
 });
 
 test('every account create/update hook strips all OAuth token material', async () => {
@@ -568,17 +548,8 @@ test('register/login facade rejects malformed types, control bytes and invalid c
   }
 });
 
-test('validated known Twitch subject can retain stored email when provider omits it; unknown subjects cannot', async () => {
+test('legacy Twitch account identity rows are preserved while direct provider registration is disabled', async () => {
   const database = fixture();
-  let subject = 'known-twitch-subject';
-  let providedEmail;
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    if (request.url === 'https://id.twitch.tv/oauth2/validate') return Response.json({
-      client_id: 'synthetic-client', user_id: subject, expires_in: 3600, scopes: ['user:read:email'] });
-    assert.equal(request.url, 'https://api.twitch.tv/helix/users');
-    return Response.json({ data: [{ id: subject, display_name: 'Synthetic Twitch', email: providedEmail }] });
-  };
   try {
     await seed(database, { pending: true });
     const now = new Date().toISOString();
@@ -586,21 +557,11 @@ test('validated known Twitch subject can retain stored email when provider omits
       VALUES ('a_twitch','known-twitch-subject','twitch','u_synthetic','https://id.twitch.tv',?,?)`).run(now, now);
     const runtime = createAccountAuthRuntime({ database, settings: { ...settings,
       AUTH_TWITCH_CLIENT_ID: 'synthetic-client', AUTH_TWITCH_CLIENT_SECRET: 'synthetic-secret' } });
-    const provider = (await runtime.auth.$context).socialProviders.find(provider => provider.id === 'twitch');
-    const result = await provider.getUserInfo({ accessToken: 'synthetic-token' });
-    assert.equal(result.user.email, 'mixedcase@example.invalid');
-    assert.equal(result.user.emailVerified, false);
-    const user = database.prepare('SELECT * FROM users').get();
-    assert.equal(user.email, 'MixedCase@example.invalid');
-    assert.equal(user.email_verification_required, 1);
-    assert.equal(user.email_verified_at, null);
-    subject = 'unknown-twitch-subject';
-    assert.equal(await provider.getUserInfo({ accessToken: 'synthetic-token' }), null);
-    subject = 'known-twitch-subject';
-    providedEmail = 'bad@@example.invalid';
-    assert.equal(await provider.getUserInfo({ accessToken: 'synthetic-token' }), null, 'malformed present email cannot invoke known-subject fallback');
+    const providerIds = (await runtime.auth.$context).socialProviders.map(provider => provider.id);
+    assert.equal(providerIds.includes('twitch'), false);
+    assert.equal(database.prepare("SELECT count(*) AS n FROM auth_accounts WHERE provider_id='twitch'").get().n, 1);
     assert.equal(database.prepare('SELECT count(*) AS n FROM users').get().n, 1);
-  } finally { globalThis.fetch = denyFetch; database.close(); }
+  } finally { database.close(); }
 });
 
 test('bounded generic app/subject-validated Facebook can retain only an existing identity email when profile omits it', async () => {

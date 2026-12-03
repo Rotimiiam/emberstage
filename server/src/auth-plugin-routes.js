@@ -29,12 +29,14 @@ export function installAuthPluginRoutes({
     addRoute('POST', route, (req, res) => forwardPluginJson(req, res, baPath, { setSessionCookies: true }), null, authRequired);
   }
 
+  addRoute('POST', '/api/auth/two-factor/enable', (_req, res) =>
+    json(res, { error: 'AUTH_FEATURE_UNAVAILABLE' }, 503), null, true);
+
   for (const [route, baPath] of [
-    ['/api/auth/two-factor/enable', '/two-factor/enable'],
     ['/api/auth/two-factor/disable', '/two-factor/disable'],
     ['/api/auth/two-factor/generate-backup-codes', '/two-factor/generate-backup-codes'],
   ]) {
-    addRoute('POST', route, (req, res) => forwardPluginJson(req, res, baPath), null, true);
+    addRoute('POST', route, (req, res) => forwardPluginJson(req, res, baPath, { setSessionCookies: baPath === '/two-factor/disable' }), null, true);
   }
   forwardWithCookies('/api/auth/two-factor/verify-totp', '/two-factor/verify-totp', false);
   forwardWithCookies('/api/auth/two-factor/verify-backup-code', '/two-factor/verify-backup-code', false);
@@ -65,7 +67,7 @@ export function installAuthPluginRoutes({
   ];
   for (const [method, route, baPath] of sessionRoutes) {
     addRoute(method, route, (req, res) => forwardPluginJson(req, res, baPath, {
-      method, setSessionCookies: baPath === '/multi-session/set-active'
+      method, setSessionCookies: baPath !== '/multi-session/list-device-sessions'
     }), null, true);
   }
 

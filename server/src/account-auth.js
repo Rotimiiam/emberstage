@@ -22,7 +22,7 @@ import {
 export { googleProfilePolicy, googleUserInfo, twitchUserInfo, facebookUserInfo, stripOAuthTokens };
 
 const scrypt = promisify(crypto.scrypt);
-const providers = ['google', 'facebook', 'twitch'];
+const providers = ['google', 'facebook'];
 const day = 86_400;
 const ACCOUNT_ISSUERS = { credential: 'emberstage', google: 'https://accounts.google.com',
   facebook: 'https://www.facebook.com', twitch: 'https://id.twitch.tv' };
@@ -106,7 +106,7 @@ export function accountAuthConfig(settings = config) {
     signupUrl: `/api/auth/${provider}/start?intent=signup`,
   }]));
   result.features = {
-    twoFactor: true,
+    twoFactor: false,
     magicLink: verificationAvailable(),
     emailOtp: verificationAvailable(),
     multiSession: true,
@@ -132,17 +132,6 @@ function googleProviderConfig({ google, transport }) {
   };
 }
 
-function twitchProviderConfig({ twitch, transport, fetcher, knownEmail }) {
-  return {
-    ...twitch, providerId: 'twitch', pkce: true,
-    authorizationUrl: 'https://id.twitch.tv/oauth2/authorize',
-    tokenUrl: 'https://id.twitch.tv/oauth2/token',
-    getToken: transport.getToken({ ...twitch, providerId: 'twitch', tokenUrl: 'https://id.twitch.tv/oauth2/token', pkce: true }),
-    scopes: ['user:read:email'],
-    getUserInfo: twitchUserInfo(twitch.clientId, fetcher, subject => knownEmail('twitch', subject)),
-  };
-}
-
 function facebookProviderConfig({ facebook, version, transport, fetcher, knownEmail }) {
   return {
     ...facebook, providerId: 'facebook', pkce: false,
@@ -156,10 +145,9 @@ function facebookProviderConfig({ facebook, version, transport, fetcher, knownEm
   };
 }
 
-function buildGenericOAuthProviders({ google, facebook, twitch, version, transport, fetcher, knownEmail }) {
+function buildGenericOAuthProviders({ google, facebook, version, transport, fetcher, knownEmail }) {
   return [
     ...(google ? [googleProviderConfig({ google, transport })] : []),
-    ...(twitch ? [twitchProviderConfig({ twitch, transport, fetcher, knownEmail })] : []),
     ...(facebook ? [facebookProviderConfig({ facebook, version, transport, fetcher, knownEmail })] : []),
   ];
 }
@@ -405,12 +393,11 @@ export function createAccountAuthOptions({ database, schemaOptions = authModels,
   const origin = authOrigin(settings);
   const google = providerSettings('google', settings);
   const facebook = providerSettings('facebook', settings);
-  const twitch = providerSettings('twitch', settings);
   const version = facebookApiVersion(settings);
   const transport = providerTransport || createProviderTransport({ facebookVersion: version });
   const fetcher = (url, options) => betterFetch(url, { ...options, customFetchImpl: transport.fetch });
   const knownEmail = createKnownEmailResolver(policyConnection);
-  const genericProviders = buildGenericOAuthProviders({ google, facebook, twitch, version, transport, fetcher, knownEmail });
+  const genericProviders = buildGenericOAuthProviders({ google, facebook, version, transport, fetcher, knownEmail });
   return {
     ...schemaOptions, database, baseURL: origin, basePath: '/api/auth', secret: settings.AUTH_SECRET,
     trustedOrigins: [origin], telemetry: { enabled: false }, logger: { disabled: true },
@@ -579,7 +566,11 @@ async function handleEmailAuth(context, { route, path, req, res }) {
     if (!response.ok) return emailAuthFailure(context, res, route, response);
     if (route === 'login') {
       const challenge = await twoFactorChallenge(response);
-      if (challenge) return context.json(res, challenge, 200);
+      if (challenge) {
+        const cookies = response.headers.getSetCookie();
+        if (cookies.length) res.setHeader('Set-Cookie', cookies);
+        return context.json(res, challenge, 200);
+      }
     }
     return completeEmailAuth(context, { route, req, res, response, runtime });
   } catch (caught) { return context.error(res, caught instanceof SyntaxError ? 400 : 503); }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import crypto from 'node:crypto';
 
 process.env.DATABASE_URL = ':memory:';
 process.env.ENCRYPTION_SECRET = 'test-secret-key-must-be-long-and-secure-32-bytes!';
@@ -14,7 +15,7 @@ const { handleRequest } = await import('../src/server.js');
 const { initDatabase, db } = await import('../src/db.js');
 const { config } = await import('../src/config.js');
 const { mailer } = await import('../src/ses-mailer.js');
-const { createAccountAuthOptions } = await import('../src/account-auth.js');
+const { createAccountAuthOptions, createAccountAuthRuntime } = await import('../src/account-auth.js');
 const { registerVerified } = await import('./verification-fixture.js');
 
 const sentEmails = [];
@@ -55,18 +56,35 @@ function cookieString(cookies) {
   return Object.entries(cookies).map(([k, v]) => `${k}=${v}`).join('; ');
 }
 
+function totp(secret) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const bytes = [];
+  let bits = 0, value = 0;
+  for (const char of secret.toUpperCase().replace(/[^A-Z2-7]/g, '')) {
+    value = (value << 5) | alphabet.indexOf(char);
+    bits += 5;
+    if (bits >= 8) { bits -= 8; bytes.push((value >> bits) & 0xff); }
+  }
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+  const digest = crypto.createHmac('sha1', Buffer.from(bytes)).update(counter).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, '0');
+}
+
 test('auth config advertises Better Auth plugin features', async () => {
   const res = await fetch(`${baseUrl}/api/auth/config`);
   assert.equal(res.status, 200);
   const body = await res.json();
-  assert.equal(body.features.twoFactor, true);
+  assert.equal(body.features.twoFactor, false);
+  assert.equal(body.twitch, undefined);
   assert.equal(body.features.magicLink, true);
   assert.equal(body.features.emailOtp, true);
   assert.equal(body.features.multiSession, true);
   assert.equal(body.features.captcha, false);
 });
 
-test('twoFactor, magicLink, emailOTP, multiSession, and admin routes work end-to-end', async () => {
+test('2FA enrollment is unavailable while magicLink, emailOTP, multiSession, and admin remain available', async () => {
   const email = 'plugins-owner@example.invalid';
   const password = 'StrongPassword123!';
   const reg = await registerVerified(baseUrl, {
@@ -79,16 +97,14 @@ test('twoFactor, magicLink, emailOTP, multiSession, and admin routes work end-to
   const cookies = parseCookies(reg.headers);
   const cookieHeader = cookieString(cookies);
 
-  // 1. twoFactor enable
+  // Two-factor enrollment is intentionally unavailable at launch.
   const enable2fa = await fetch(`${baseUrl}/api/auth/two-factor/enable`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieHeader, 'X-CSRF-Token': cookies._csrf },
     body: JSON.stringify({ password })
   });
-  assert.equal(enable2fa.status, 200);
-  const twoFaData = await enable2fa.json();
-  assert.ok(twoFaData.totpURI.startsWith('otpauth://totp/'));
-  assert.ok(Array.isArray(twoFaData.backupCodes) && twoFaData.backupCodes.length > 0);
+  assert.equal(enable2fa.status, 503);
+  assert.deepEqual(await enable2fa.json(), { error: 'AUTH_FEATURE_UNAVAILABLE' });
 
   // 2. magicLink send + verify
   sentEmails.length = 0;
@@ -147,6 +163,56 @@ test('twoFactor, magicLink, emailOTP, multiSession, and admin routes work end-to
   assert.equal(adminAllowed.status, 200);
   const listed = await adminAllowed.json();
   assert.ok(Array.isArray(listed.users) && listed.users.some((u) => u.email === email));
+});
+
+test('legacy 2FA login challenge cookies survive the facade and verification refreshes session CSRF', async () => {
+  const email = 'existing-2fa-owner@example.invalid';
+  const password = 'StrongPassword123!';
+  const reg = await registerVerified(baseUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password, workspaceName: '2FA Compatibility' })
+  });
+  assert.equal(reg.status, 201);
+  const accountCookies = parseCookies(reg.headers);
+  const runtime = createAccountAuthRuntime({ database: db, filename: ':memory:' });
+  const runtimeRequest = (cookie) => ({
+    url: `${baseUrl}/api/auth`,
+    method: 'POST',
+    headers: { origin: baseUrl, 'content-type': 'application/json', cookie,
+      'x-csrf-token': accountCookies._csrf },
+    socket: { remoteAddress: '127.0.0.1' }
+  });
+  const setup = await runtime.call(runtimeRequest(cookieString(accountCookies)), '/two-factor/enable', { password, method: 'totp' });
+  assert.equal(setup.status, 200);
+  const secret = new URL((await setup.json()).totpURI).searchParams.get('secret');
+  assert.ok(secret);
+  const enrollment = await runtime.call(runtimeRequest(cookieString(accountCookies)), '/two-factor/verify-totp', { code: totp(secret) });
+  assert.equal(enrollment.status, 200);
+
+  const login = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+    body: JSON.stringify({ email, password })
+  });
+  assert.equal(login.status, 200);
+  assert.deepEqual(await login.json(), { twoFactorRequired: true, methods: ['totp'] });
+  const challengeCookies = parseCookies(login.headers);
+  assert.ok(Object.keys(challengeCookies).some((name) => name !== 'session_id' && name !== '_csrf'));
+  assert.equal(challengeCookies.session_id || '', '', 'challenge must not be an authenticated session');
+
+  const verify = await fetch(`${baseUrl}/api/auth/two-factor/verify-totp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieString(challengeCookies) },
+    body: JSON.stringify({ code: totp(secret) })
+  });
+  assert.equal(verify.status, 200);
+  const verifiedCookies = parseCookies(verify.headers);
+  assert.ok(verifiedCookies.session_id && verifiedCookies._csrf);
+  const logout = await fetch(`${baseUrl}/api/auth/logout`, {
+    method: 'POST', headers: { Origin: baseUrl, Cookie: cookieString(verifiedCookies), 'X-CSRF-Token': verifiedCookies._csrf }
+  });
+  assert.equal(logout.status, 200, 'verified challenge session carries a matching CSRF cookie');
 });
 
 test('conditional haveIBeenPwned and captcha plugins register when configured', () => {

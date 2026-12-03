@@ -128,7 +128,9 @@ test('public config never exposes credentials; unused legacy/default library rou
     assert.equal((await fetch(base+'/api/auth/google/start',{redirect:'manual',headers})).status,403);
   }
   const response=await request('/api/auth/config'),config=await response.json();assert.equal(response.headers.get('cache-control'),'no-store');
-  for(const provider of ['google','facebook','twitch'])assert.deepEqual(config[provider],{enabled:true,startUrl:`/api/auth/${provider}/start`,signupUrl:`/api/auth/${provider}/start?intent=signup`});
+  for(const provider of ['google','facebook'])assert.deepEqual(config[provider],{enabled:true,startUrl:`/api/auth/${provider}/start`,signupUrl:`/api/auth/${provider}/start?intent=signup`});
+  assert.equal(config.twitch, undefined);
+  assert.equal((await request('/api/auth/twitch/start')).status, 404);
   assert.ok(!JSON.stringify(config).includes('synthetic-account-secret'));assert.equal(config.auth0.enabled,false);
   for(const path of ['/api/auth/auth0/start','/api/auth/auth0/callback','/api/auth/get-access-token','/api/auth/refresh-token','/api/auth/sign-up/email'])assert.equal((await request(path)).status,404,path);
   assert.equal((await me('session_id='+'a'.repeat(64))).status,401);
