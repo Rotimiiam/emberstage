@@ -13,6 +13,8 @@ class PreviewConfigTests(unittest.TestCase):
         directives = re.sub(r'#[^\n]*', '', conf)
         self.assertEqual(re.findall(r'\blisten\s+([^;]+);', directives), ['8443 ssl'])
         self.assertIn('proxy_pass 127.0.0.1:1935;', directives)
+        self.assertIn('proxy_bind 127.0.0.2;', directives)
+        self.assertNotIn('transparent', directives)
         self.assertIn('ssl_protocols TLSv1.2 TLSv1.3;', directives)
         self.assertNotIn('TLSv1;', directives)
         self.assertIn('ssl_handshake_timeout 10s;', directives)
@@ -30,9 +32,10 @@ class PreviewConfigTests(unittest.TestCase):
         self.assertNotIn('MemoryMax=', conf)
         self.assertNotIn('TasksMax=', conf)
 
-    def test_existing_ingest_stays_loopback_publish_only(self):
+    def test_local_preview_does_not_allow_forwarded_tls_client_play(self):
         conf = (ROOT / 'nginx.conf').read_text()
         self.assertIn('listen 127.0.0.1:1935;', conf)
+        self.assertEqual(re.findall(r'\ballow\s+play\s+([^;]+);', conf), ['127.0.0.1'])
         self.assertIn('deny play all;', conf)
         self.assertIn('record off;', conf)
         self.assertNotIn('rtmps-ingest.conf', conf)
