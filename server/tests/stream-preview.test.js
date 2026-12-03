@@ -115,6 +115,7 @@ test('two viewers share one private copy-remux; no secrets in filenames or publi
   assert.ok(remux.args.includes('delete_segments+temp_file'));
   assert.equal(remux.command, '/usr/bin/prlimit');
   assert.ok(remux.args[0].includes('16777216'));
+  assert.ok(remux.args.includes('--core=0:0'), 'secret-bearing children disable core files');
   assert.deepEqual(Object.keys(remux.settings.env).sort(), ['HOME', 'LANG', 'PATH', 'TMPDIR']);
   const files = await fs.readdir(f.root);
   assert.equal(files.length, 1);
@@ -137,7 +138,9 @@ test('ep_ starting expiry does not revoke an already-admitted live session', asy
   f.session('ss_cap', 'ws_test', capability);
   assert.equal(f.manager.remember({ sessionId: 'ss_cap', workspaceId: 'ws_test', sourceName: capability }), true);
   assert.equal(f.manager.status('ws_test', 'viewer').streamId, 'ss_cap');
-  f.sessions.get('ss_cap').expires_at = new Date(Date.now() - 1).toISOString();
+  // Force the injected clock behind wall time: expiry must not depend on test speed.
+  f.advance(-1000);
+  f.sessions.get('ss_cap').expires_at = new Date(0).toISOString();
   await f.manager.tick();
   assert.equal(f.manager.status('ws_test', 'viewer').streamId, null);
 });

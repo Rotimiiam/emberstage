@@ -22,6 +22,7 @@ class PreviewConfigTests(unittest.TestCase):
 
     def test_spool_is_private_kernel_bounded_and_not_on_data_disk(self):
         conf = (ROOT / 'preview.conf').read_text()
+        self.assertIn('LimitCORE=0', conf)
         self.assertIn('TemporaryFileSystem=/run/emberstage-preview:', conf)
         for setting in ('size=64M', 'mode=0700', 'uid=999', 'gid=988', 'nosuid', 'nodev', 'noexec'):
             self.assertIn(setting, conf)

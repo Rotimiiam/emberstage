@@ -400,7 +400,7 @@ export function createStreamPreview({ enabled = () => false, root = ROOT,
 
   function launch(command, args) {
     return spawnProcess('/usr/bin/prlimit', [`--fsize=${MAX_SEGMENT}:${MAX_SEGMENT}`,
-      '--data=134217728:134217728', '--as=536870912:536870912', '--', command, ...args],
+      '--data=134217728:134217728', '--as=536870912:536870912', '--core=0:0', '--', command, ...args],
       { stdio: ['ignore', 'pipe', 'ignore'], env: processEnvironment(root) });
   }
 
