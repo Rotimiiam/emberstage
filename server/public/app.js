@@ -143,6 +143,7 @@ const state = {
     busy: {},
     sessionChecking: false,
     startupHold: false,
+    startupComplete: false,
     authPending: false,
     authGeneration: 0,
     statuses: {},
@@ -596,7 +597,7 @@ function startupReducedMotion() {
 }
 
 function beginStartupHold() {
-  state.ui.startupHold = !startupReducedMotion();
+  state.ui.startupHold = !state.ui.startupComplete && !startupReducedMotion();
   state.ui.startupHoldStartedAt = state.ui.startupHold ? Date.now() : 0;
 }
 
@@ -634,8 +635,7 @@ function overlayStillUp(loadingView) {
 }
 
 function fadeOutLoadingView(loadingView, finishReveal) {
-  if (!overlayStillUp(loadingView)) return;
-  if (startupReducedMotion()) {
+  if (!overlayStillUp(loadingView) || startupReducedMotion()) {
     finishReveal();
     return;
   }
@@ -666,6 +666,7 @@ function revealStartupView() {
   const viewName = startupViewName();
   const loadingView = document.getElementById('portal-loading');
   const finishReveal = () => {
+    state.ui.startupComplete = true;
     if (loadingView) {
       loadingView.hidden = true;
       loadingView.style.display = 'none';
@@ -688,10 +689,10 @@ function revealStartupView() {
 }
 
 function loaderFlags(loading) {
-  const sessionOn = state.ui.sessionChecking === true || state.ui.startupHold === true;
+  // Only the first session check may cover the portal with the startup backdrop.
+  const sessionOn = !state.ui.startupComplete && (state.ui.sessionChecking === true || state.ui.startupHold === true);
   const overlayUp = overlayStillUp(loading);
-  if (state.ui.sessionChecking || state.ui.startupHold) return { sessionOn, overlayUp, pendingOn: false };
-  return { sessionOn, overlayUp, pendingOn: !overlayUp && foregroundBusy() };
+  return { sessionOn, overlayUp, pendingOn: !sessionOn && !overlayUp && (state.ui.sessionChecking === true || foregroundBusy()) };
 }
 
 function loaderSlot(flags) {

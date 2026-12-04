@@ -16,12 +16,18 @@ function boot({ config = readyConfig, status = 200, search = '', configFailure =
   let timerId = 0;
   function element(id) {
     if (elements.has(id)) return elements.get(id);
+    const classes = new Set();
     const el = { id, textContent: '', value: '', hidden: false, disabled: false, style: { display: '' }, dataset: {},
-      listeners: {}, attributes: {}, children: [], classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      listeners: {}, attributes: {}, children: [], classList: {
+        add(name) { classes.add(name); }, remove(name) { classes.delete(name); },
+        toggle(name, on = !classes.has(name)) { on ? classes.add(name) : classes.delete(name); },
+        contains(name) { return classes.has(name); }
+      },
       setAttribute(key, value) { this.attributes[key] = String(value); },
       getAttribute(key) { return this.attributes[key] ?? null; },
       removeAttribute(key) { delete this.attributes[key]; },
       addEventListener(key, fn) { this.listeners[key] = fn; },
+      removeEventListener(key, fn) { if (this.listeners[key] === fn) delete this.listeners[key]; },
       appendChild(child) { this.children.push(child); child.parentElement = this; return child; },
       querySelector(selector) { return selector === '[data-account-spinner]' ? element(`${id}-spinner`) : null; },
       querySelectorAll() { return []; }, matches() { return false; }, closest() { return null; }
@@ -39,7 +45,9 @@ function boot({ config = readyConfig, status = 200, search = '', configFailure =
   };
   const document = { getElementById: element, documentElement: { dataset: { theme: 'light' } }, cookie: '_csrf=test-csrf',
     visibilityState: 'visible', addEventListener() {}, createElement: () => element(`created-${elements.size}`),
-    createTextNode: text => ({ textContent: text }), querySelector() { return null; }, querySelectorAll() { return []; } };
+    createTextNode: text => ({ textContent: text }), querySelector() { return null; },
+    querySelectorAll(selector) { return selector === '[data-loader-slot]'
+      ? ['portal-loading-slot', 'app-pending-slot', 'auth-pending-slot'].map(element) : []; } };
   const context = vm.createContext({ window, document, location, console, URL, URLSearchParams, AbortController,
     localStorage: { getItem: key => storage[key] ?? null, setItem: (key, value) => { storage[key] = String(value); }, removeItem: key => { delete storage[key]; } },
     sessionStorage: { getItem() { return null; }, setItem(key, value) { storage[`session:${key}`] = String(value); }, removeItem() {} },
@@ -57,6 +65,75 @@ function boot({ config = readyConfig, status = 200, search = '', configFailure =
   return { context, element, window, location, events, timers, calls, storage,
     run: code => vm.runInContext(code, context), configure: () => vm.runInContext('configureProductAuth()', context) };
 }
+
+test('startup backdrop is one-shot; later session checks use the visible view inline loader', () => {
+  for (const reducedMotion of [false, true]) for (const view of ['app', 'auth']) {
+    const dom = boot();
+    dom.window.matchMedia = () => ({ matches: reducedMotion });
+    const loading = dom.element('portal-loading');
+    dom.element('app-view').style.display = 'none';
+    dom.element('auth-view').style.display = 'none';
+    dom.run(`state.ui.startupView = '${view}'; beginStartupHold(); state.ui.sessionChecking = true; syncLoader();`);
+    assert.equal(loading.hidden, false, 'the initial session check still has its approved loader');
+    assert.equal(dom.element('emberstage-loader').parentElement.id, 'portal-loading-slot');
+    assert.equal(dom.run('state.ui.startupHold'), !reducedMotion);
+    dom.run('state.ui.sessionChecking = false; state.ui.startupHoldStartedAt = Date.now() - STARTUP_CYCLE_MS; finishStartupPresentation();');
+    if (!reducedMotion) {
+      assert.equal(loading.classList.contains('is-fading'), true);
+      loading.listeners.transitionend({ target: loading, propertyName: 'opacity' });
+    }
+    assert.equal(dom.run('state.ui.startupComplete'), true);
+    assert.equal(loading.hidden, true);
+    assert.equal(dom.element(`${view}-view`).style.display, view === 'app' ? 'grid' : 'flex');
+    for (let attempt = 0; attempt < 3; attempt++) {
+      dom.run('beginStartupHold(); state.ui.sessionChecking = true; syncLoader();');
+      assert.equal(dom.run('state.ui.startupHold'), false);
+      assert.equal(loading.hidden, true, 'rechecking a session must not expose the background');
+      assert.equal(loading.style.display, 'none');
+      assert.equal(dom.element('emberstage-loader').parentElement.id, `${view}-pending-slot`);
+      assert.equal(dom.element(`${view}-view`).getAttribute('aria-busy'), 'true');
+      dom.run('state.ui.sessionChecking = false; finishStartupPresentation();');
+      assert.equal(dom.element(`${view}-pending-slot`).hidden, true);
+      assert.equal(dom.element('emberstage-loader').hidden, true);
+      assert.equal(dom.element(`${view}-view`).getAttribute('aria-busy'), null);
+      assert.equal(loading.hidden, true);
+    }
+  }
+});
+
+test('reinitialization keeps the portal visible while a session request is pending or fails', async () => {
+  const dom = boot();
+  dom.window.matchMedia = () => ({ matches: true, addEventListener() {} });
+  dom.run("state.ui.startupView = 'app'; finishStartupPresentation();");
+  let rejectRequest;
+  dom.context.fetch = () => new Promise((_resolve, reject) => { rejectRequest = reject; });
+  const pending = dom.run('init()');
+  assert.equal(dom.element('portal-loading').hidden, true);
+  assert.equal(dom.element('app-view').style.display, 'grid');
+  assert.equal(dom.element('emberstage-loader').parentElement.id, 'app-pending-slot');
+  rejectRequest(new Error('offline'));
+  // Auth configuration failures are handled independently of the session request.
+  dom.context.fetch = async () => { throw new Error('offline'); };
+  await pending;
+  assert.equal(dom.element('portal-loading').hidden, true);
+  assert.equal(dom.element('auth-view').style.display, 'flex');
+  assert.equal(dom.element('emberstage-loader').hidden, true);
+  assert.equal(dom.run('state.ui.startupComplete'), true);
+});
+
+test('ordinary actions and account clearing do not re-arm the startup backdrop', () => {
+  const dom = boot();
+  dom.window.matchMedia = () => ({ matches: true });
+  dom.run("state.ui.startupView = 'app'; finishStartupPresentation(); setBusy('portal-refresh', true);");
+  assert.equal(dom.element('portal-loading').hidden, true);
+  assert.equal(dom.element('emberstage-loader').parentElement.id, 'app-pending-slot');
+  dom.run("setBusy('portal-refresh', false); setBusy('poll', true, { visual: false });");
+  assert.equal(dom.element('emberstage-loader').hidden, true);
+  dom.run("setBusy('poll', false); clearLocalAccount(); showView('auth'); beginStartupHold(); state.ui.sessionChecking = true; syncLoader();");
+  assert.equal(dom.element('portal-loading').hidden, true);
+  assert.equal(dom.element('emberstage-loader').parentElement.id, 'auth-pending-slot');
+  assert.equal(dom.run('state.ui.startupComplete'), true);
+});
 
 test('social controls use approved export SVGs/treatments and preserve the surrounding portal', () => {
   assert.match(html, /48d552a9304344808095e4e7bc3e0eb8/);
